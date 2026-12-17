@@ -13,6 +13,7 @@ A Windows-native C++/Win32 app for setting a custom Rocket League display name t
 - Windows proxy settings are borrowed only while starting/restarting the game, then restored.
 - Saved name configurations, an optional name tag, and a live "last sent to the game" panel.
 - Overlay hotkey, controller input viewer, local logs, and an experiments/status tab.
+- **Update checks:** on launch, the app compares its built-in version with the latest GitHub Release and shows an update banner with release notes and a download link. The footer also has a manual **Check for updates** button. The app never silently replaces its own executable.
 - Builds as one portable EXE with statically linked OpenSSL.
 
 ## Download
@@ -43,7 +44,7 @@ RLNameStudio-Cpp\build\Release\RLNameStudio.exe
 
 It also refreshes the optional portable ZIP in `RLNameStudio-Cpp\dist\`.
 
-See [RLNameStudio-Cpp/README.md](RLNameStudio-Cpp/README.md) for detailed usage, security notes, and troubleshooting.
+See [RLNameStudio-Cpp/README.md](RLNameStudio-Cpp/README.md) for detailed usage, security notes, troubleshooting, and the release process for updates.
 
 ## Repository layout
 
@@ -61,6 +62,8 @@ RLNameStudio-Cpp\          Application source, CMake project, and docs
 ## Privacy
 
 Names, saved profiles, and logs are stored per Windows user under `%APPDATA%\RLNameStudioCpp\`. They are not part of this repository and are not copied with the executable or ZIP.
+
+The update check sends a direct HTTPS request to `api.github.com` for this repository's latest release. It does not send your name, profiles, logs, or any usage data.
 
 ## License
 

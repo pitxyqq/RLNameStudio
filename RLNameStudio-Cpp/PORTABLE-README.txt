@@ -10,6 +10,10 @@ updates itself through Microsoft Edge Update.
 
 OpenSSL is statically linked. No separate app files are needed beside the EXE.
 
+The app checks GitHub Releases for a newer version at launch. Use "Check for
+updates" in the footer to check manually. The update banner shows the release
+notes and opens the release page; the app never silently replaces its own EXE.
+
 Names and saved configurations are stored in:
   %APPDATA%\RLNameStudioCpp\config.json
 

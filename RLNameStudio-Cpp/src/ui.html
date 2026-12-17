@@ -45,6 +45,16 @@
     .eyebrow { margin: 0 0 3px; color: var(--cyan); font-size: 10px; font-weight: 750; letter-spacing: .2em; text-transform: uppercase; }
     h1 { margin: 0; font-size: 19px; letter-spacing: -.035em; }
     .version { padding: 7px 11px; border: 1px solid var(--line); border-radius: 999px; color: #aeb6d0; font-size: 11px; }
+    .update-banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: -6px 0 18px; padding: 14px 16px; border: 1px solid rgba(104,227,222,.34); border-radius: 14px; background: linear-gradient(135deg, rgba(104,227,222,.12), rgba(113,133,255,.13)); box-shadow: 0 10px 30px rgba(47,216,196,.08); }
+    .update-banner strong { display: block; color: #e9fffd; font-size: 13px; }
+    .update-banner small { display: block; margin-top: 3px; color: #a9b6c9; font-size: 11px; line-height: 1.5; }
+    .update-actions { display: flex; flex: none; flex-wrap: wrap; gap: 8px; }
+    .update-notes-wrap summary { margin-top: 6px; color: #b9c5dc; font-size: 10px; cursor: pointer; }
+    .update-notes { max-height: 130px; margin: 8px 0 0; overflow: auto; color: #98a4bd; font: inherit; font-size: 10px; line-height: 1.55; white-space: pre-wrap; }
+    .footer-right { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+    .link-button { padding: 0; border: 0; color: var(--cyan); background: transparent; font: inherit; font-size: 10px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+    .link-button:hover { color: #b9fffb; }
+    .link-button:disabled { color: #6b7590; cursor: default; text-decoration: none; }
     .hero { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin: 0 0 21px; }
     h2 { margin: 0; font-size: clamp(27px, 4vw, 38px); line-height: 1.13; letter-spacing: -.05em; }
     .hero p { max-width: 480px; margin: 10px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
@@ -302,6 +312,7 @@
       header { margin-bottom: 25px; }
       .header-actions { justify-content: flex-start; }
       .overlay-help { text-align: left; }
+      .update-banner { align-items: flex-start; flex-direction: column; }
     }
     @media (max-width: 440px) {
       .main-card { padding: 18px; }
@@ -327,6 +338,21 @@
         <small id="overlay-help" class="overlay-help">Takes focus and releases the cursor; borderless/windowed mode works best.</small>
       </div>
     </header>
+
+    <section id="update-banner" class="update-banner" hidden aria-live="polite">
+      <div>
+        <strong>Update available: <span id="update-version">v—</span></strong>
+        <small id="update-summary">A newer portable build is available on GitHub.</small>
+        <details id="update-notes-wrap" class="update-notes-wrap" hidden>
+          <summary>Release notes</summary>
+          <pre id="update-notes" class="update-notes"></pre>
+        </details>
+      </div>
+      <div class="update-actions">
+        <button id="update-download" class="button primary" type="button">Download update</button>
+        <button id="update-later" class="button" type="button">Later</button>
+      </div>
+    </section>
 
     <section class="hero">
       <div>
@@ -512,7 +538,14 @@
     </div>
     </div>
 
-    <footer><span id="message" role="status" aria-live="polite"></span><span>Your setup stays on this PC</span></footer>
+    <footer>
+      <span id="message" role="status" aria-live="polite"></span>
+      <span class="footer-right">
+        <span>Your setup stays on this PC</span>
+        <span id="app-version" class="version">v—</span>
+        <button id="check-updates" class="link-button" type="button">Check for updates</button>
+      </span>
+    </footer>
   </main>
   <script>
     const nameInput = document.getElementById('name');
@@ -524,7 +557,7 @@
     const tabIds = ['tab-name', 'tab-profiles', 'tab-experiments', 'tab-controller'];
     const panels = panelNames.map(name => document.getElementById(`panel-${name}`));
     let currentPanel = 0;
-    let state = { displayName: '', nameTag: '', nameTagEnabled: false, controllerDeadzones: { left: 0.1, right: 0.1 }, proxyDisplayName: '', profiles: [], selectedProfile: '', active: false, busy: false, restartRestoresProxy: true, overlayEnabled: false, overlayHotkeyLabel: 'Home' };
+    let state = { displayName: '', nameTag: '', nameTagEnabled: false, controllerDeadzones: { left: 0.1, right: 0.1 }, proxyDisplayName: '', profiles: [], selectedProfile: '', active: false, busy: false, restartRestoresProxy: true, overlayEnabled: false, overlayHotkeyLabel: 'Home', version: '', update: {} };
     let saveTimer;
     let nameTagSaveTimer;
     let controllerDeadzoneSaveTimer;
@@ -537,6 +570,7 @@
     let gameLaunchPending = false;
     let gameLaunchTimeout;
     let capturingOverlayHotkey = false;
+    let dismissedUpdateVersion = '';
     const gameStatusTimer = setInterval(() => send('status_refresh'), 2000);
 
     function send(type, data = {}) {
@@ -919,6 +953,25 @@
       updateControllerDeadzoneValues();
       updateCounter();
       renderProfiles();
+      const update = state.update || {};
+      const version = state.version || update.currentVersion || '';
+      document.getElementById('app-version').textContent = version ? `v${version}` : 'v—';
+      const updateVersion = update.latestVersion || '';
+      const showUpdate = !!update.available && updateVersion !== dismissedUpdateVersion;
+      document.getElementById('update-banner').hidden = !showUpdate;
+      if (showUpdate) {
+        document.getElementById('update-version').textContent = `v${updateVersion}`;
+        document.getElementById('update-summary').textContent = update.assetName
+          ? `A newer portable build is available: ${update.assetName}`
+          : 'A newer portable build is available on GitHub.';
+        const notes = (update.releaseNotes || '').trim();
+        document.getElementById('update-notes-wrap').hidden = !notes;
+        document.getElementById('update-notes').textContent = notes;
+      }
+      const checkUpdates = document.getElementById('check-updates');
+      checkUpdates.disabled = !!update.checking;
+      checkUpdates.textContent = update.checking ? 'Checking…' : 'Check for updates';
+      checkUpdates.title = update.error || '';
       document.getElementById('status-pill').classList.toggle('active', !!state.active);
       document.getElementById('status-label').textContent = state.busy
         ? state.restartRestoresProxy ? 'Restoring & restarting…' : 'Restarting Rocket League…'
@@ -1061,6 +1114,15 @@
         applyState(state);
       }, 30000);
       send('launch_game');
+    });
+    document.getElementById('update-download').addEventListener('click', () => send('open_update_page'));
+    document.getElementById('update-later').addEventListener('click', () => {
+      dismissedUpdateVersion = (state.update && state.update.latestVersion) || '';
+      document.getElementById('update-banner').hidden = true;
+    });
+    document.getElementById('check-updates').addEventListener('click', () => {
+      dismissedUpdateVersion = '';
+      send('check_updates');
     });
     document.getElementById('install-cert').addEventListener('click', () => send('install_certificate'));
     document.getElementById('remove-cert').addEventListener('click', () => send('remove_certificate'));

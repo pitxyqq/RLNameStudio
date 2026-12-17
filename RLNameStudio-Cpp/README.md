@@ -1,10 +1,11 @@
-# RL Name Studio — Native C++ Edition (v2.1.0)
+# RL Name Studio — Native C++ Edition (v2.2.0)
 
 This is a Windows-native C++/Win32 rewrite of the RL Name Studio custom source project. It builds a GUI executable named `RLNameStudio.exe`; it does not need Python at runtime. Its embedded HTML/CSS interface is hosted by Microsoft Edge WebView2. OpenSSL and nlohmann/json support TLS and JSON response parsing.
 
 ## Features
 
 - Embedded HTML/CSS interface; the page is packaged inside the executable, so no separate UI files are needed.
+- **Update checks.** On launch, the app asks GitHub for the latest release and compares its tag with the built-in version. If a newer release exists, a banner shows the version, release notes, and a **Download update** button that opens the release page. The footer also has a manual **Check for updates** button. The check uses a direct HTTPS request to `api.github.com` and sends no name, profile, or usage data. The app never silently replaces its own executable.
 - The header's **Enable overlay** button hides the app and registers a configurable global keyboard hotkey (default **Home**). Press the key to bring RL Name Studio to the foreground over other windows, release the cursor clip, and toggle it back to hidden; the key binding is saved locally. Disable the overlay from the header to release the hotkey and turn off always-on-top behavior.
 - Automatically saves a valid display name as it is edited.
 - Name changes reach the proxy instantly. Rocket League asks for its profile when it logs in to Epic (at startup, and sometimes later in a session), and each answer carries the current name. The **Last sent to the game** panel shows the name and time of the last answer and flags a new name still waiting for the game's next request. Its **Find your refresh trigger** list records every name request (time, endpoint path with IDs masked, name sent), so you can find which in-game action makes the game fetch the name again without a restart. Name responses are sent with `Cache-Control: no-store` and without `ETag`/`Last-Modified`, so no HTTP cache can hand the game an old name. **Restart Rocket League** is the reliable way to apply a new name: it asks the game to close normally (it is never force-closed; if it is still open after 20 seconds the app asks you to close it), relaunches it, and reports how many seconds passed until the game received the name. If the game asks again but the screen keeps the old name, it is drawing its own stored copy and only a restart changes it.
@@ -87,11 +88,23 @@ Name settings and saved profiles are per-Windows-user files in `%APPDATA%\RLName
 - If upstream TLS validation fails, don't disable verification. Review the log, Windows trust stores, and endpoint compatibility.
 - **Restore & restart** requires Rocket League to be installed through Epic Games or Steam. It restores proxy settings before attempting to restart the game; if it cannot locate the game or launcher, the proxy remains restored and the app reports the problem.
 
+## Publishing an update
+
+The update checker reads GitHub's **latest release**, not the latest commit. Pushing source changes alone does not create an update prompt.
+
+1. Bump the version in `CMakeLists.txt`:
+   `project(RLNameStudioCpp VERSION 2.2.1 LANGUAGES CXX)`
+2. Rebuild with `build.bat`.
+3. Create a GitHub release with a matching higher tag, for example `v2.2.1`.
+4. Attach the new `RLNameStudio-Portable.zip` (or a standalone `RLNameStudio.exe`) to that release.
+
+Installed v2.2.0 or newer builds will show the update banner on their next launch. Release notes come from the GitHub release body. The update check is unauthenticated and may be rate-limited by GitHub if it is run very frequently.
+
 ## Dependencies
 
 - Visual Studio 2022 or 2026, C++20, Windows 10/11 SDK
 - CMake 3.24+
-- vcpkg packages specified in `vcpkg.json`: `openssl`, `nlohmann-json`, `webview2`
+- vcpkg packages specified in `vcpkg.json`: `openssl`, `nlohmann-json`, `webview2-sdk`
 - A network connection during the first build to download the Microsoft-signed WebView2 Runtime bootstrapper
 
 Original project: https://github.com/borgox/RL-Name-Changer

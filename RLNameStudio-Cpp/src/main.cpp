@@ -4,6 +4,7 @@
 #include "resource.h"
 #include "win_proxy_settings.h"
 #include "net_blip.h"
+#include "update_checker.h"
 
 #include <windows.h>
 #include <Xinput.h>
@@ -21,6 +22,7 @@
 #include <atomic>
 #include <cwctype>
 #include <memory>
+#include <mutex>
 #include <regex>
 #include <string>
 #include <thread>
@@ -28,6 +30,10 @@
 #include <cstdlib>
 #include <fstream>
 #include <filesystem>
+
+#ifndef RLNAME_STUDIO_VERSION
+#define RLNAME_STUDIO_VERSION "0.0.0"
+#endif
 
 namespace {
 constexpr wchar_t kClassName[] = L"RLNameStudioCppWindow";
@@ -62,6 +68,13 @@ std::atomic<bool> g_restart_in_progress{false};
 std::atomic<bool> g_restart_restores_proxy{true};
 std::thread g_restart_thread;
 constexpr UINT kRestartCompleteMessage = WM_APP + 1;
+constexpr UINT kUpdateCheckCompleteMessage = WM_APP + 2;
+update::ReleaseInfo g_update_info;
+update::ReleaseInfo g_update_pending;
+std::mutex g_update_mutex;
+std::atomic<bool> g_update_check_running{false};
+std::atomic<bool> g_update_check_announce{false};
+std::atomic<bool> g_update_startup_check_started{false};
 // Runs only while the Windows proxy is borrowed for a game start: checks every second and hands
 // the setting back as soon as the game has asked for the name, or when the time limit passes.
 constexpr UINT_PTR kRestartWatchTimer = 4;
@@ -376,7 +389,21 @@ void publish_state() {
             {"testError", g_network_test_error}
         }},
         {"status", app::wide_to_utf8(g_status_text)},
-        {"error", g_status_error}
+        {"error", g_status_error},
+        {"version", RLNAME_STUDIO_VERSION},
+        {"update", {
+            {"checking", g_update_check_running.load()},
+            {"available", g_update_info.available},
+            {"currentVersion", RLNAME_STUDIO_VERSION},
+            {"latestVersion", g_update_info.latest_version},
+            {"releaseUrl", g_update_info.release_url},
+            {"releaseNotes", g_update_info.release_notes},
+            {"assetName", g_update_info.asset_name},
+            {"assetUrl", g_update_info.asset_url},
+            {"assetSize", g_update_info.asset_size},
+            {"publishedAt", g_update_info.published_at},
+            {"error", g_update_info.error}
+        }}
     };
     const std::wstring payload = app::utf8_to_wide(state.dump());
     const HRESULT result = g_webview->PostWebMessageAsJson(payload.c_str());
@@ -468,6 +495,30 @@ void set_status(const std::wstring& message, bool is_error = false) {
     g_status_text = message;
     g_status_error = is_error;
     publish_state();
+}
+
+void start_update_check(bool announce) {
+    if (g_update_check_running.exchange(true)) {
+        if (announce) set_status(L"An update check is already running.");
+        return;
+    }
+    g_update_check_announce.store(announce);
+    if (announce) {
+        set_status(L"Checking GitHub for updates…");
+    } else {
+        publish_state();
+    }
+
+    std::thread([] {
+        update::ReleaseInfo result = update::check_latest(RLNAME_STUDIO_VERSION);
+        {
+            std::lock_guard<std::mutex> lock(g_update_mutex);
+            g_update_pending = std::move(result);
+        }
+        if (!PostMessageW(g_window, kUpdateCheckCompleteMessage, 0, 0)) {
+            g_update_check_running.store(false);
+        }
+    }).detach();
 }
 
 bool update_overlay_hotkey(std::uint32_t virtual_key, std::wstring& error) {
@@ -1295,6 +1346,27 @@ void handle_web_message(ICoreWebView2WebMessageReceivedEventArgs* args) {
         }
         if (type == "ready") {
             publish_state();
+            if (!g_update_startup_check_started.exchange(true)) start_update_check(false);
+        } else if (type == "check_updates") {
+            start_update_check(true);
+        } else if (type == "open_update_page") {
+            if (g_update_info.release_url.empty()) {
+                set_status(L"No update release page is available. Check for updates first.", true);
+                return;
+            }
+            const std::wstring url = app::utf8_to_wide(g_update_info.release_url);
+            if (url.rfind(L"https://github.com/pitxyqq/RLNameStudio/", 0) != 0) {
+                set_status(L"The update link was not a trusted GitHub URL.", true);
+                return;
+            }
+            const auto result = reinterpret_cast<INT_PTR>(
+                ShellExecuteW(g_window, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+            if (result <= 32) {
+                set_status(L"Could not open the GitHub release page (error " +
+                           std::to_wstring(result) + L").", true);
+            } else {
+                set_status(L"Opened the GitHub release page in your browser.");
+            }
         } else if (type == "network_stats") {
             publish_state();
         } else if (type == "status_refresh") {
@@ -1616,6 +1688,41 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         limits->ptMinTrackSize.y = 560;
         return 0;
         }
+    case kUpdateCheckCompleteMessage: {
+        update::ReleaseInfo result;
+        {
+            std::lock_guard<std::mutex> lock(g_update_mutex);
+            result = std::move(g_update_pending);
+            g_update_pending = {};
+        }
+        g_update_info = std::move(result);
+        g_update_check_running.store(false);
+        const bool announce = g_update_check_announce.exchange(false);
+
+        if (g_update_info.available) {
+            app::log_line("INFO", "Update available: v" + g_update_info.latest_version +
+                                  " (current v" + std::string(RLNAME_STUDIO_VERSION) + ").");
+        } else if (!g_update_info.error.empty()) {
+            app::log_line("WARN", "Update check failed: " + g_update_info.error);
+        } else {
+            app::log_line("INFO", "Update check: up to date (v" + std::string(RLNAME_STUDIO_VERSION) + ").");
+        }
+
+        if (announce) {
+            if (g_update_info.available) {
+                set_status(L"Update available: v" + app::utf8_to_wide(g_update_info.latest_version) +
+                           L". Use the banner to download it.");
+            } else if (!g_update_info.error.empty()) {
+                set_status(L"Could not check for updates: " + app::utf8_to_wide(g_update_info.error), true);
+            } else {
+                set_status(L"You're up to date (v" +
+                           app::utf8_to_wide(std::string(RLNAME_STUDIO_VERSION)) + L").");
+            }
+        } else {
+            publish_state();
+        }
+        return 0;
+    }
     case kRestartCompleteMessage: {
         std::unique_ptr<RestartResult> result(reinterpret_cast<RestartResult*>(lparam));
         if (g_restart_thread.joinable()) g_restart_thread.join();
