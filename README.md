@@ -1,0 +1,69 @@
+# RL Name Studio — Native C++ Edition
+
+A Windows-native C++/Win32 app for setting a custom Rocket League display name through a local, opt-in HTTPS proxy. It builds a single portable `RLNameStudio.exe`; no Python runtime is needed. The HTML/CSS interface is embedded in the executable and hosted by Microsoft Edge WebView2.
+
+> **Unofficial project.** Not affiliated with Psyonix or Epic Games. Changing the name returned by game services may conflict with the game's terms of service. Use at your own risk.
+
+## Features
+
+- Embedded WebView2 interface — no separate UI files are needed at runtime.
+- Automatic local proxy on `127.0.0.1:18080` (or the next free port up to `18089`).
+- Only the two Epic endpoints that carry the account `displayName` are inspected, and only for connections from `RocketLeague.exe`. All other traffic is tunnelled or forwarded untouched.
+- Local, app-specific CA with a user-confirmed install into the current user's certificate store; the app can remove its own CA again.
+- Windows proxy settings are borrowed only while starting/restarting the game, then restored.
+- Saved name configurations, an optional name tag, and a live "last sent to the game" panel.
+- Overlay hotkey, controller input viewer, local logs, and an experiments/status tab.
+- Builds as one portable EXE with statically linked OpenSSL.
+
+## Download
+
+Prebuilt portable builds are available on the [Releases](https://github.com/pitxyqq/RLNameStudio/releases/latest) page. Extract the ZIP and run `RLNameStudio.exe`. If WebView2 is missing, the app offers to install it for the current user.
+
+## Build from source
+
+Requirements:
+
+- Windows 10/11 (64-bit)
+- Visual Studio 2022 or 2026 with **Desktop development with C++**
+- CMake 3.24+
+- [vcpkg](https://github.com/microsoft/vcpkg), bootstrapped once, with `VCPKG_ROOT` set
+- Internet access on the first build (downloads OpenSSL, nlohmann-json, the WebView2 SDK, and Microsoft's signed WebView2 bootstrapper)
+
+From the repository root:
+
+```bat
+build.bat
+```
+
+The script builds `RLNameStudio-Cpp` and places the executable at:
+
+```
+RLNameStudio-Cpp\build\Release\RLNameStudio.exe
+```
+
+It also refreshes the optional portable ZIP in `RLNameStudio-Cpp\dist\`.
+
+See [RLNameStudio-Cpp/README.md](RLNameStudio-Cpp/README.md) for detailed usage, security notes, and troubleshooting.
+
+## Repository layout
+
+```
+build.bat                  Root build wrapper
+RLNameStudio-Cpp\          Application source, CMake project, and docs
+  src\                     C++ sources and embedded ui.html
+  CMakeLists.txt
+  build.bat                Project-level build script
+  package.ps1              Portable ZIP packaging
+  prepare-runtime.ps1      Downloads/verifies the WebView2 bootstrapper
+  README.md                Detailed documentation
+```
+
+## Privacy
+
+Names, saved profiles, and logs are stored per Windows user under `%APPDATA%\RLNameStudioCpp\`. They are not part of this repository and are not copied with the executable or ZIP.
+
+## License
+
+MIT — see [LICENSE](LICENSE). You are free to use, copy, modify, merge, publish, distribute, sublicense, and sell copies of the software, subject to the license notice.
+
+This project is based on [borgox/RL-Name-Changer](https://github.com/borgox/RL-Name-Changer), also MIT licensed.

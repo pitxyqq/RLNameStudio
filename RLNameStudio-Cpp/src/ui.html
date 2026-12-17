@@ -1,0 +1,1101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>RL Name Spoofer</title>
+  <style>
+    :root {
+      font-family: "Segoe UI", Inter, system-ui, sans-serif;
+      color: #f5f7ff;
+      background: #090c15;
+      font-synthesis: none;
+      --muted: #919ab3;
+      --line: rgba(180, 195, 255, .12);
+      --panel: rgba(21, 27, 45, .86);
+      --blue: #7185ff;
+      --cyan: #68e3de;
+      --green: #7de2a4;
+    }
+    * { box-sizing: border-box; }
+    header { flex-wrap: wrap; }
+    [hidden] { display: none !important; }
+    body {
+      min-width: 360px;
+      min-height: 100vh;
+      margin: 0;
+      overflow-x: hidden;
+      background:
+        radial-gradient(ellipse at 82% 5%, rgba(89, 103, 255, .18), transparent 36rem),
+        radial-gradient(ellipse at 5% 90%, rgba(47, 216, 196, .09), transparent 32rem),
+        #090c15;
+    }
+    .shell { width: min(1040px, 100%); margin: 0 auto; padding: 34px 38px 28px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 30px; }
+    .brand { display: flex; align-items: center; gap: 14px; }
+    .header-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+    .overlay-help { flex-basis: 100%; color: var(--muted); font-size: 10px; text-align: right; }
+    .logo {
+      display: grid; width: 46px; height: 46px; place-items: center; border-radius: 15px;
+      color: #fff; font-size: 22px; font-weight: 800;
+      background: linear-gradient(145deg, #8090ff, #5264e7 55%, #29cdbd);
+      box-shadow: 0 8px 30px rgba(100, 116, 255, .3);
+    }
+    .eyebrow { margin: 0 0 3px; color: var(--cyan); font-size: 10px; font-weight: 750; letter-spacing: .2em; text-transform: uppercase; }
+    h1 { margin: 0; font-size: 19px; letter-spacing: -.035em; }
+    .version { padding: 7px 11px; border: 1px solid var(--line); border-radius: 999px; color: #aeb6d0; font-size: 11px; }
+    .hero { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin: 0 0 21px; }
+    h2 { margin: 0; font-size: clamp(27px, 4vw, 38px); line-height: 1.13; letter-spacing: -.05em; }
+    .hero p { max-width: 480px; margin: 10px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+    .status-pill { display: inline-flex; align-items: center; gap: 8px; flex: none; padding: 9px 12px; border: 1px solid var(--line); border-radius: 999px; color: #aab2c8; background: rgba(255,255,255,.025); font-size: 11px; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: #808aa5; box-shadow: 0 0 10px currentColor; }
+    .status-pill.active { color: var(--green); border-color: rgba(125,226,164,.23); background: rgba(78,192,120,.07); }
+    .status-pill.active .dot { background: var(--green); }
+    .tabs {
+      position: relative;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0;
+      width: min(382px, 100%);
+      margin: 0 0 14px;
+      padding: 5px;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background: rgba(255,255,255,.035);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.035);
+      isolation: isolate;
+    }
+    .tab-indicator {
+      position: absolute;
+      z-index: 0;
+      top: 5px;
+      bottom: 5px;
+      left: 5px;
+      width: calc((100% - 10px) / 4);
+      border: 1px solid rgba(151,167,255,.3);
+      border-radius: 9px;
+      background: linear-gradient(145deg, rgba(133,151,255,.28), rgba(97,117,235,.17) 60%, rgba(70,215,201,.12));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.13), 0 4px 16px rgba(58,77,171,.14);
+      transform: translateX(0);
+      transition: transform .58s cubic-bezier(.22,1,.36,1), border-color .36s ease, box-shadow .42s ease;
+      pointer-events: none;
+    }
+    .tabs[data-active="profiles"] .tab-indicator {
+      transform: translateX(100%);
+      border-color: rgba(120,221,221,.3);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.13), 0 4px 18px rgba(56,171,176,.12);
+    }
+    .tabs[data-active="experiments"] .tab-indicator { transform: translateX(200%); }
+    .tabs[data-active="controller"] .tab-indicator { transform: translateX(300%); }
+    .tab { position: relative; z-index: 1; min-height: 36px; padding: 9px 12px; border: 0; border-radius: 9px; color: #939db7; background: transparent; cursor: pointer; font: inherit; font-size: 12px; font-weight: 650; transition: color .3s ease, transform .42s cubic-bezier(.22,1,.36,1); }
+    .tab:hover { color: #e2e8ff; }
+    .tab:active { transform: scale(.96); }
+    .tab:focus-visible { outline: 2px solid rgba(128,221,255,.85); outline-offset: -2px; }
+    .tab[aria-selected="true"] { color: white; text-shadow: 0 0 16px rgba(202,214,255,.22); }
+    .grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(230px, .8fr); gap: 14px; }
+    .card { border: 1px solid var(--line); border-radius: 18px; background: var(--panel); box-shadow: 0 18px 55px rgba(0,0,0,.18); }
+    .main-card { padding: 24px; }
+    .side-card { padding: 20px; }
+    .section-label { margin: 0 0 7px; color: #aeb7d0; font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+    .title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .autosave { color: var(--green); font-size: 11px; }
+    .autosave.waiting { color: #f0c978; }
+    input {
+      width: 100%; height: 56px; margin-top: 14px; padding: 0 16px; outline: none;
+      border: 1px solid rgba(152,166,255,.2); border-radius: 13px;
+      color: #fff; background: rgba(7,10,19,.7); font: inherit; font-size: 19px; font-weight: 600;
+      transition: border-color .18s, box-shadow .18s;
+    }
+    input:focus { border-color: rgba(120,142,255,.75); box-shadow: 0 0 0 4px rgba(111,132,255,.11); }
+    input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: #8b9bff; }
+    .name-tag-editor { margin: 15px 0 18px; padding: 15px; border: 1px solid var(--line); border-radius: 14px; background: rgba(255,255,255,.025); }
+    .name-tag-editor > label:first-child { display: block; margin-bottom: 4px; color: #aeb7d0; font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+    .name-tag-editor input[type="text"] { height: 44px; margin: 7px 0 12px; font-size: 15px; }
+    .name-tag-toggle { margin-top: 12px; }
+    .tag-preview { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; margin-top: 12px; color: var(--muted); font-size: 11px; }
+    .tag-preview strong { color: #fff; font-size: 14px; overflow-wrap: anywhere; }
+    .tag-preview small { flex-basis: 100%; color: #8792ad; line-height: 1.5; }
+    .controller-card { margin-top: 14px; padding: 20px; }
+    .controller-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 14px; }
+    .controller-card-head h3 { margin: 0; font-size: 15px; }
+    .controller-card-head p { margin: 5px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+    .preview-badge { flex: none; padding: 6px 9px; border: 1px solid rgba(104,227,222,.2); border-radius: 999px; color: var(--cyan); background: rgba(104,227,222,.06); font-size: 9px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; }
+    .controller-control label { display: block; margin-bottom: 7px; color: #aeb7d0; font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+    .controller-control select { width: 100%; height: 38px; padding: 0 10px; border: 1px solid rgba(152,166,255,.2); border-radius: 9px; color: #e6eaff; background: #101524; font: inherit; font-size: 12px; }
+    .controller-control input[type="range"] { width: 100%; accent-color: #8b9bff; }
+    .controller-value { float: right; color: var(--cyan); font-variant-numeric: tabular-nums; }
+    .controller-note { margin: 12px 0 0; color: #8792ad; font-size: 10px; line-height: 1.5; }
+    .stick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .stick-panel { padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255,255,255,.025); }
+    .stick-panel > strong { display: block; margin-bottom: 10px; color: #dbe2ff; font-size: 11px; }
+    .stick-pad { position: relative; width: min(100%, 190px); aspect-ratio: 1; margin: 0 auto 10px; overflow: hidden; border: 1px solid rgba(180,195,255,.19); border-radius: 50%; background: radial-gradient(circle, rgba(255,255,255,.05) 0 1px, transparent 2px), linear-gradient(90deg, transparent 49.5%, rgba(180,195,255,.18) 50%, transparent 50.5%), linear-gradient(transparent 49.5%, rgba(180,195,255,.18) 50%, transparent 50.5%), rgba(6,9,17,.5); }
+    .deadzone-radius { position: absolute; top: 50%; left: 50%; width: 9%; aspect-ratio: 1; border: 1px dashed rgba(104,227,222,.78); border-radius: 50%; background: rgba(104,227,222,.07); transform: translate(-50%, -50%); pointer-events: none; }
+    .stick-pad .stick-dot { position: absolute; top: 50%; left: 50%; width: 12px; height: 12px; border: 2px solid #fff; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 12px var(--cyan); transform: translate(-50%, -50%); }
+    .stick-panel small, .controller-control small { display: block; color: var(--muted); font-size: 10px; text-align: center; font-variant-numeric: tabular-nums; }
+    .controller-inputs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; margin-top: 12px; }
+    .controller-input { padding: 8px 4px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); background: rgba(255,255,255,.025); font-size: 9px; text-align: center; transition: color .12s ease, border-color .12s ease, background .12s ease; }
+    .controller-input.active { border-color: rgba(104,227,222,.65); color: #eaffff; background: rgba(104,227,222,.16); box-shadow: 0 0 12px rgba(104,227,222,.12); }
+    .trigger-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+    .trigger-track { height: 7px; margin-top: 8px; overflow: hidden; border-radius: 99px; background: rgba(255,255,255,.08); }
+    .trigger-fill { width: 0; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #7f91ff, var(--cyan)); transition: width .08s linear; }
+    .trigger-label { display: flex; justify-content: space-between; color: var(--muted); font-size: 10px; }
+    .controller-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .input-meta { display: flex; justify-content: space-between; margin: 8px 2px 20px; color: var(--muted); font-size: 11px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 9px; }
+    .button { min-height: 40px; padding: 0 15px; border: 1px solid var(--line); border-radius: 11px; color: #e6eaff; background: rgba(255,255,255,.055); cursor: pointer; font: inherit; font-size: 12px; font-weight: 700; transition: .16s ease; }
+    .button {
+      position: relative;
+      overflow: hidden;
+      isolation: isolate;
+      border-color: rgba(203, 215, 255, .17);
+      background: linear-gradient(155deg, rgba(255,255,255,.115), rgba(255,255,255,.035) 54%, rgba(146,163,255,.055));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.17), inset 0 -1px 0 rgba(255,255,255,.035), 0 5px 16px rgba(0,0,0,.17);
+      transition: color .26s cubic-bezier(.2,.8,.2,1), background .32s ease, border-color .32s ease,
+        box-shadow .38s cubic-bezier(.2,.8,.2,1);
+    }
+    .button::before {
+      position: absolute;
+      z-index: 0;
+      top: -45%;
+      bottom: -45%;
+      left: 0;
+      width: 42%;
+      border-radius: inherit;
+      background: linear-gradient(108deg, transparent, rgba(255,255,255,.16) 28%, rgba(255,255,255,.7) 50%, rgba(104,227,222,.22) 63%, transparent);
+      content: "";
+      opacity: 0;
+      transform: translateX(-180%) skewX(-22deg);
+      pointer-events: none;
+    }
+    .button-label { position: relative; z-index: 1; pointer-events: none; }
+    .button:hover {
+      border-color: rgba(177,194,255,.45);
+      background-color: rgba(255,255,255,.105);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.24), 0 10px 28px rgba(0,0,0,.25), 0 0 22px rgba(125,146,255,.12);
+    }
+    .button:hover::before { animation: button-shine .82s cubic-bezier(.16,.72,.24,1) both; }
+    @keyframes button-shine {
+      0% { opacity: 0; transform: translateX(-180%) skewX(-22deg); }
+      12% { opacity: .95; }
+      100% { opacity: .5; transform: translateX(340%) skewX(-22deg); }
+    }
+    .button:active { box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 3px 10px rgba(0,0,0,.16); }
+    .button:focus-visible { outline: 2px solid rgba(128,221,255,.85); outline-offset: 3px; }
+    .button.primary {
+      border-color: rgba(255,255,255,.42);
+      color: #111629;
+      background: linear-gradient(155deg, rgba(255,255,255,.95), rgba(153,173,255,.96) 37%, rgba(103,230,214,.91));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.82), inset 0 -2px 0 rgba(50,72,152,.19), 0 8px 25px rgba(112,151,255,.24);
+    }
+    .button.primary:hover {
+      border-color: rgba(255,255,255,.72);
+      background: linear-gradient(155deg, #fff, #aebaff 42%, #81f1e3);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.9), 0 12px 34px rgba(112,151,255,.34), 0 0 25px rgba(104,227,222,.16);
+    }
+    .button.primary:disabled { color: #e1e6f6; }
+    .button.danger {
+      color: #ffb9c0;
+      border-color: rgba(255,142,158,.27);
+      background: linear-gradient(155deg, rgba(255,255,255,.08), rgba(255,92,112,.105));
+    }
+    .button:disabled {
+      cursor: not-allowed;
+      color: #d6dcef;
+      border-color: rgba(203,215,255,.14);
+      background: linear-gradient(155deg, rgba(255,255,255,.075), rgba(255,255,255,.025) 54%, rgba(146,163,255,.035));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.09);
+    }
+    .button:disabled::before { display: none; }
+    .button:disabled:hover { border-color: rgba(203,215,255,.14); box-shadow: inset 0 1px 0 rgba(255,255,255,.09); }
+    .divider { height: 1px; margin: 19px 0 16px; background: var(--line); }
+    .proxy-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .proxy-row strong { display: block; font-size: 13px; }
+    .proxy-row small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
+    .side-card h3 { margin: 0 0 15px; font-size: 13px; }
+    .cert-status { display: flex; align-items: flex-start; gap: 10px; color: #b3bdd4; font-size: 11px; line-height: 1.5; }
+    .cert-icon { display: grid; width: 27px; height: 27px; flex: none; place-items: center; border-radius: 9px; color: var(--cyan); background: rgba(104,227,222,.1); font-weight: 800; }
+    .side-card .actions { margin-top: 16px; }
+    .side-card .button { min-height: 34px; padding: 0 10px; font-size: 10px; }
+    .notice { margin-top: 14px; padding: 12px 14px; border: 1px solid rgba(112,156,255,.14); border-radius: 13px; color: #9ea9c5; background: rgba(100,125,255,.045); font-size: 11px; line-height: 1.6; }
+    .notice b { color: #dbe2ff; }
+    .profile-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 13px; }
+    .profile-head h3 { margin: 0; font-size: 14px; }
+    .profile-count { color: var(--muted); font-size: 11px; }
+    .profile-list { display: grid; gap: 9px; }
+    .profile { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255,255,255,.025); animation: card-in .42s cubic-bezier(.2,.8,.2,1) both; transition: border-color .32s ease, background .32s ease, transform .32s cubic-bezier(.2,.8,.2,1), box-shadow .32s ease; }
+    .profile:hover { transform: translateY(-1px); border-color: rgba(173,190,255,.28); box-shadow: 0 9px 24px rgba(0,0,0,.14); }
+    .profile.selected { border-color: rgba(115,231,199,.35); background: linear-gradient(110deg, rgba(74,184,151,.105), rgba(100,139,255,.055)); box-shadow: inset 0 1px 0 rgba(255,255,255,.08); }
+    .profile-name { min-width: 0; overflow: hidden; color: #f1f3ff; font-size: 13px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+    .profile-meta { margin-top: 4px; color: var(--muted); font-size: 10px; }
+    .profile-actions { display: flex; flex: none; gap: 6px; }
+    .profile-actions .button { min-height: 30px; padding: 0 9px; font-size: 10px; }
+    .empty { padding: 26px 12px; border: 1px dashed rgba(180,195,255,.16); border-radius: 13px; color: var(--muted); text-align: center; font-size: 12px; line-height: 1.6; }
+    .panel-stage { overflow: hidden; }
+    .panel-track {
+      display: flex;
+      align-items: flex-start;
+      width: 400%;
+      transform: translateX(0);
+      transition: transform .62s cubic-bezier(.22,1,.36,1);
+      will-change: transform;
+    }
+    .panel-track[data-active="profiles"] { transform: translateX(-25%); }
+    .panel-track[data-active="experiments"] { transform: translateX(-50%); }
+    .panel-track[data-active="controller"] { transform: translateX(-75%); }
+    #panel-name, #panel-profiles, #panel-experiments, #panel-controller { flex: 0 0 25%; width: 25%; min-width: 0; }
+    .experiment-heading { margin: 0 0 6px; font-size: 18px; }
+    .experiment-description { margin: 0 0 20px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .network-status { display: flex; align-items: center; gap: 9px; margin-bottom: 17px; color: #c4cce0; font-size: 12px; }
+    .network-status .dot { flex: none; }
+    .network-status.active .dot { background: var(--green); color: var(--green); }
+    .served-status { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 13px; background: rgba(255,255,255,.025); display: grid; gap: 3px; }
+    .served-status .served-label { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; opacity: .7; }
+    .served-status strong { font-size: 15px; overflow-wrap: anywhere; }
+    .served-status small { opacity: .75; }
+    .name-requests { margin-top: 8px; }
+    .name-requests summary { cursor: pointer; font-size: 12px; }
+    .name-requests ol { margin: 8px 0 0; padding-left: 18px; max-height: 180px; overflow: auto; font-size: 11px; display: grid; gap: 3px; }
+    .name-requests li span { opacity: .7; }
+    .served-status.pending { border-color: rgba(255, 196, 92, .55); }
+    .served-status.current { border-color: rgba(98, 220, 160, .45); }
+    .network-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .network-metric { min-height: 88px; padding: 14px; border: 1px solid var(--line); border-radius: 13px; background: rgba(255,255,255,.025); }
+    .network-metric strong { display: block; color: #f2f4ff; font-size: 22px; font-variant-numeric: tabular-nums; }
+    .network-metric span { display: block; margin-top: 5px; color: var(--muted); font-size: 10px; line-height: 1.4; }
+    .network-detail { margin-top: 15px; padding: 14px; border: 1px solid rgba(112,156,255,.14); border-radius: 13px; color: #aeb8d2; background: rgba(100,125,255,.045); font-size: 11px; line-height: 1.65; overflow-wrap: anywhere; }
+    .network-detail strong { color: #dbe2ff; }
+    .network-detail.error { border-color: rgba(255,142,158,.24); color: #ffabb2; }
+    .network-activity { margin-top: 15px; overflow: hidden; border: 1px solid var(--line); border-radius: 13px; background: rgba(255,255,255,.02); }
+    .network-activity-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--line); color: #dbe2ff; font-size: 11px; font-weight: 700; }
+    .network-activity-head small { color: var(--muted); font-size: 9px; font-weight: 500; }
+    .network-activity-list { display: grid; max-height: 310px; overflow-y: auto; }
+    .network-activity-row { display: grid; grid-template-columns: 68px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid rgba(180,195,255,.07); font-size: 10px; }
+    .network-activity-row:last-child { border-bottom: 0; }
+    .network-activity-time, .network-activity-meta { color: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums; }
+    .network-activity-host { overflow: hidden; color: #e6eaff; text-overflow: ellipsis; white-space: nowrap; }
+    .network-activity-route { display: block; margin-top: 3px; color: var(--muted); font-size: 9px; }
+    .network-activity-result { color: var(--green); }
+    .network-activity-result.failed { color: #ffabb2; }
+    .network-activity-empty { padding: 18px 14px; color: var(--muted); font-size: 10px; text-align: center; }
+    .experiment-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 16px; }
+    .experiment-footnote { margin: 15px 0 0; color: #818ba5; font-size: 10px; line-height: 1.6; }
+    .status-pill, .dot { transition: color .35s ease, background-color .35s ease, border-color .35s ease, box-shadow .35s ease; }
+    .dot { animation: breathe 2.8s ease-in-out infinite; }
+    .status-pill.active .dot { animation-duration: 1.8s; }
+    @keyframes breathe { 50% { box-shadow: 0 0 15px currentColor; } }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+      .button:hover::before { animation-duration: .82s !important; }
+      .panel-track { transition: transform .62s cubic-bezier(.22,1,.36,1) !important; }
+      .tab-indicator { transition: transform .58s cubic-bezier(.22,1,.36,1) !important; }
+    }
+    [hidden] { display: none !important; }
+    footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 17px; color: #737e99; font-size: 10px; }
+    #message { min-height: 15px; color: #aeb8d2; }
+    #message.error { color: #ffabb2; }
+    @media (max-width: 720px) {
+      .shell { padding: 23px 18px; }
+      .hero { align-items: flex-start; flex-direction: column; }
+      .grid { grid-template-columns: 1fr; }
+      header { margin-bottom: 25px; }
+      .header-actions { justify-content: flex-start; }
+      .overlay-help { text-align: left; }
+    }
+    @media (max-width: 440px) {
+      .main-card { padding: 18px; }
+      .proxy-row { align-items: flex-start; flex-direction: column; }
+      footer { align-items: flex-start; flex-direction: column; }
+      .tabs { width: min(430px, 100%); }
+      .tab { padding-inline: 7px; font-size: 10px; }
+      .network-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .stick-grid { grid-template-columns: 1fr 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div class="brand">
+        <div class="logo" aria-hidden="true">R</div>
+        <div><p class="eyebrow">Rocket League name spoofer</p><h1>RL Name Spoofer</h1></div>
+      </div>
+      <div class="header-actions">
+        <button id="overlay-toggle" class="button primary" type="button">Enable overlay</button>
+        <button id="overlay-hotkey" class="button" type="button" aria-label="Change overlay hotkey">Hotkey: Home</button>
+        <small id="overlay-help" class="overlay-help">Takes focus and releases the cursor; borderless/windowed mode works best.</small>
+      </div>
+    </header>
+
+    <section class="hero">
+      <div>
+        <h2>Your display name,<br>your choice.</h2>
+        <p>Set your spoofed display name, add a tag, and keep your favorite setups ready to roll.</p>
+      </div>
+      <div id="status-pill" class="status-pill"><span class="dot"></span><span id="status-label">Spoofer offline</span></div>
+    </section>
+
+    <nav class="tabs" data-active="name" role="tablist" aria-label="Spoofer sections">
+      <span class="tab-indicator" aria-hidden="true"></span>
+      <button class="tab" id="tab-name" role="tab" aria-selected="true" aria-controls="panel-name">✦&nbsp; Spoof</button>
+      <button class="tab" id="tab-profiles" role="tab" aria-selected="false" aria-controls="panel-profiles">▤&nbsp; Presets</button>
+      <button class="tab" id="tab-experiments" role="tab" aria-selected="false" aria-controls="panel-experiments">⌁&nbsp; Telemetry</button>
+      <button class="tab" id="tab-controller" role="tab" aria-selected="false" aria-controls="panel-controller">◉&nbsp; Controller</button>
+    </nav>
+
+    <div class="panel-stage">
+    <div class="panel-track" data-active="name">
+    <section id="panel-name" role="tabpanel" aria-labelledby="tab-name" aria-hidden="false">
+      <div class="grid">
+        <article class="card main-card">
+          <div class="title-row"><p class="section-label">Your spoofed name</p><span id="autosave" class="autosave">●&nbsp; Saved automatically</span></div>
+          <input id="name" type="text" maxlength="64" autocomplete="off" spellcheck="false" aria-label="Spoofed display name" placeholder="Type the name they’ll see">
+          <div class="input-meta"><span>32-character game limit</span><span id="counter">0 / 32</span></div>
+          <div class="name-tag-editor">
+            <label for="name-tag">Name tag</label>
+            <input id="name-tag" type="text" maxlength="8" autocomplete="off" spellcheck="false" pattern="[A-Za-z0-9_-]{1,8}" aria-describedby="name-tag-help" placeholder="e.g. MVP">
+            <button id="name-tag-enabled" class="button name-tag-toggle" type="button" aria-pressed="false">Enable tag in name</button>
+            <div class="tag-preview"><span>Live name preview</span><strong id="name-tag-preview">Player</strong><small id="name-tag-help">Preview stays live. When enabled, the tag is added to supported proxied profile responses. Your actual club tag stays untouched.</small></div>
+          </div>
+          <div class="actions">
+            <button id="activate" class="button primary">Activate proxy&nbsp; →</button>
+            <button id="deactivate" class="button">Disarm &amp; restore</button>
+          </div>
+          <div id="served-status" class="served-status">
+            <span class="served-label">Last sent to the game</span>
+            <strong id="served-name">Nothing sent yet</strong>
+            <small id="served-detail">The game asks for your name when it logs in to Epic (at start, and sometimes later in a session).</small>
+            <details class="name-requests">
+              <summary>Find your refresh trigger <span id="name-request-count">(0 requests)</span></summary>
+              <small>Each line is a moment the game asked for your name. With the proxy armed, change your name, then try one in-game action at a time (open the friends list, view your profile, open the party menu, return to the main menu, finish a match). The action that adds a line right away is a trigger that makes the game fetch your name again without a restart. Whether it also redraws the name on screen is something only the game shows.</small>
+              <ol id="name-request-list"></ol>
+            </details>
+          </div>
+          <div class="divider"></div>
+          <div class="proxy-row">
+            <div><strong>Ready to roll?</strong><small>Arm the proxy, then start the game from here. If it is already open, Restart asks it to close normally and starts it again. Keep this app open while you play.</small></div>
+            <div>
+              <div class="actions">
+                <button id="launch-game" class="button primary" hidden>Launch Rocket League</button>
+                <button id="restart-game" class="button primary">Restart Rocket League</button>
+                <button id="recover" class="button">Restore &amp; restart</button>
+              </div>
+              <small id="game-launch-status">Checking Rocket League status…</small>
+            </div>
+          </div>
+          <div class="notice"><b>How the spoof works</b><br>The local proxy only opens Rocket League's own requests to the two Epic account endpoints that carry your display name. Windows proxy settings are changed only while the game starts, then put back as soon as your name arrives (3 minutes at most). During that moment, browsers and most other apps are told to skip this app. Any that still pass through are forwarded without being decrypted, and the sites they visit are not shown or logged.</div>
+        </article>
+
+        <aside class="card side-card">
+          <h3>Connection trust</h3>
+          <div class="cert-status"><span class="cert-icon">✓</span><span id="cert-status">Checking current-user trust store…</span></div>
+          <div class="actions">
+            <button id="install-cert" class="button">Install CA…</button>
+            <button id="remove-cert" class="button danger">Remove CA</button>
+          </div>
+          <div class="notice">Trust changes apply to <b>your Windows account only</b>, and the certificate is limited to Epic’s domains. Install the app’s certificate only if you understand the security implications.</div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="panel-profiles" role="tabpanel" aria-labelledby="tab-profiles" aria-hidden="true" inert>
+      <article class="card main-card">
+        <div class="profile-head"><div><h3>Your name presets</h3><span class="profile-count" id="profile-count">0 saved names</span></div><button id="save-profile" class="button primary">＋&nbsp; Save this setup</button></div>
+        <div id="profile-list" class="profile-list"></div>
+      </article>
+    </section>
+    <section id="panel-experiments" role="tabpanel" aria-labelledby="tab-experiments" aria-hidden="true" inert>
+      <article class="card main-card">
+        <h3 class="experiment-heading">Spoofer telemetry</h3>
+        <p class="experiment-description">See what the local relay is doing: what it inspects, what it passes through, and whether a name response was changed. Activity stays on this PC.</p>
+        <div id="network-status" class="network-status"><span class="dot"></span><span id="network-status-label">Relay offline</span></div>
+        <div class="network-metrics" aria-live="polite">
+          <div class="network-metric"><strong id="network-total">0</strong><span>Connections observed</span></div>
+          <div class="network-metric"><strong id="network-intercepted">0</strong><span>Allowlisted connections inspected</span></div>
+          <div class="network-metric"><strong id="network-tunneled">0</strong><span>Other HTTPS connections passed through</span></div>
+          <div class="network-metric"><strong id="network-rewritten">0</strong><span>Responses with the display name updated</span></div>
+          <div class="network-metric"><strong id="network-failed">0</strong><span>Connections that ended with an error</span></div>
+          <div class="network-metric"><strong id="network-active">0</strong><span>Connections open right now</span></div>
+        </div>
+        <div id="network-details" class="network-detail">
+          <strong>Last host:</strong> <span id="network-last-host">No traffic yet</span><br>
+          <strong>Last error:</strong> <span id="network-last-error">None</span><br>
+          <strong>Loopback check:</strong> <span id="network-test-status">Not run yet.</span>
+        </div>
+        <div class="network-activity">
+          <div class="network-activity-head"><span>Recent proxy activity</span><small>Latest 50 · host metadata only</small></div>
+          <div id="network-activity-list" class="network-activity-list" aria-live="polite">
+            <div class="network-activity-empty">No proxy activity yet. Only traffic routed through this app appears here.</div>
+          </div>
+        </div>
+        <div class="experiment-actions">
+          <button id="network-test" class="button primary">Test local proxy</button>
+          <button id="network-reset" class="button">Reset counters</button>
+          <button id="export-logs" class="button">Export logs…</button>
+        </div>
+        <p class="experiment-footnote">Export creates a plain-text file with app operational events and proxy connection metadata. It does not include HTTP headers/bodies or capture unrelated network traffic. The test only connects to the local relay on <code>127.0.0.1</code>; no gameplay attributes are changed.</p>
+      </article>
+    </section>
+    <section id="panel-controller" role="tabpanel" aria-labelledby="tab-controller" aria-hidden="true" inert>
+      <article class="card controller-card">
+        <div class="controller-card-head">
+        <div><h3>Controller check</h3><p>Check supported controllers and preview separate stick deadzones right here in the spoofer.</p></div>
+          <span id="gamepad-status" class="preview-badge">Searching for controllers…</span>
+        </div>
+        <div class="controller-setup">
+          <div class="controller-control">
+            <label for="controller-select">Controller input</label>
+            <select id="controller-select">
+              <option value="auto">Automatically detected controller</option>
+            </select>
+          </div>
+          <div class="controller-actions">
+            <button id="pair-controller" class="button">Pair / connect Bluetooth controller</button>
+            <button id="detect-controller" class="button primary">Refresh detection</button>
+          </div>
+        </div>
+        <p id="controller-help" class="controller-note">Connect the controller, then press a button once so Windows/WebView can expose its inputs. Xbox-compatible controllers are detected natively; other controllers may appear through browser gamepad support.</p>
+        <div class="stick-grid">
+          <div class="stick-panel">
+            <strong>Left stick</strong>
+            <div class="stick-pad"><span id="left-deadzone-radius" class="deadzone-radius"></span><span id="left-stick-dot" class="stick-dot"></span></div>
+            <small id="left-stick-value">Raw X 0.00 &nbsp; Y 0.00</small>
+            <div class="controller-control">
+              <label for="left-stick-deadzone">Deadzone <span id="left-stick-deadzone-value" class="controller-value">0.10</span></label>
+              <input id="left-stick-deadzone" type="range" min="0" max="30" value="10">
+            </div>
+            <small id="left-filtered-value">Filtered X 0.00 &nbsp; Y 0.00</small>
+          </div>
+          <div class="stick-panel">
+            <strong>Right stick</strong>
+            <div class="stick-pad"><span id="right-deadzone-radius" class="deadzone-radius"></span><span id="right-stick-dot" class="stick-dot"></span></div>
+            <small id="right-stick-value">Raw X 0.00 &nbsp; Y 0.00</small>
+            <div class="controller-control">
+              <label for="right-stick-deadzone">Deadzone <span id="right-stick-deadzone-value" class="controller-value">0.10</span></label>
+              <input id="right-stick-deadzone" type="range" min="0" max="30" value="10">
+            </div>
+            <small id="right-filtered-value">Filtered X 0.00 &nbsp; Y 0.00</small>
+          </div>
+        </div>
+        <div class="controller-inputs" aria-label="Controller buttons">
+          <span class="controller-input" data-controller-button="A">A</span>
+          <span class="controller-input" data-controller-button="B">B</span>
+          <span class="controller-input" data-controller-button="X">X</span>
+          <span class="controller-input" data-controller-button="Y">Y</span>
+          <span class="controller-input" data-controller-button="LB">LB</span>
+          <span class="controller-input" data-controller-button="RB">RB</span>
+          <span class="controller-input" data-controller-button="LT">LT</span>
+          <span class="controller-input" data-controller-button="RT">RT</span>
+          <span class="controller-input" data-controller-button="Back">Back</span>
+          <span class="controller-input" data-controller-button="Start">Start</span>
+          <span class="controller-input" data-controller-button="LS">L3</span>
+          <span class="controller-input" data-controller-button="RS">R3</span>
+          <span class="controller-input" data-controller-button="DPadUp">D-pad ↑</span>
+          <span class="controller-input" data-controller-button="DPadDown">D-pad ↓</span>
+          <span class="controller-input" data-controller-button="DPadLeft">D-pad ←</span>
+          <span class="controller-input" data-controller-button="DPadRight">D-pad →</span>
+        </div>
+        <div class="trigger-grid">
+          <div class="stick-panel">
+            <div class="trigger-label"><span>Left trigger</span><span id="left-trigger-value">0%</span></div>
+            <div class="trigger-track"><div id="left-trigger-fill" class="trigger-fill"></div></div>
+          </div>
+          <div class="stick-panel">
+            <div class="trigger-label"><span>Right trigger</span><span id="right-trigger-value">0%</span></div>
+            <div class="trigger-track"><div id="right-trigger-fill" class="trigger-fill"></div></div>
+          </div>
+        </div>
+        <p class="controller-note">These filters persist on this PC and affect this visualizer only—not Rocket League or other apps. System-wide filtering needs a separate virtual-controller/filter driver.</p>
+      </article>
+    </section>
+    </div>
+    </div>
+
+    <footer><span id="message" role="status" aria-live="polite"></span><span>Your setup stays on this PC</span></footer>
+  </main>
+  <script>
+    const nameInput = document.getElementById('name');
+    const autoSave = document.getElementById('autosave');
+    const message = document.getElementById('message');
+    const tabs = document.querySelector('.tabs');
+    const panelTrack = document.querySelector('.panel-track');
+    const panelNames = ['name', 'profiles', 'experiments', 'controller'];
+    const tabIds = ['tab-name', 'tab-profiles', 'tab-experiments', 'tab-controller'];
+    const panels = panelNames.map(name => document.getElementById(`panel-${name}`));
+    let currentPanel = 0;
+    let state = { displayName: '', nameTag: '', nameTagEnabled: false, controllerDeadzones: { left: 0.1, right: 0.1 }, proxyDisplayName: '', profiles: [], selectedProfile: '', active: false, busy: false, restartRestoresProxy: true, overlayEnabled: false, overlayHotkeyLabel: 'Home' };
+    let saveTimer;
+    let nameTagSaveTimer;
+    let controllerDeadzoneSaveTimer;
+    let networkRefreshTimer;
+    let controllerRefreshTimer;
+    let nativeControllers = [];
+    let browserControllers = [];
+    let renderControllerStatus = () => {};
+    let updateControllerDeadzoneValues = () => {};
+    let gameLaunchPending = false;
+    let gameLaunchTimeout;
+    let capturingOverlayHotkey = false;
+    const gameStatusTimer = setInterval(() => send('status_refresh'), 2000);
+
+    function send(type, data = {}) {
+      window.chrome.webview.postMessage(JSON.stringify({ type, ...data }));
+    }
+    function finishOverlayHotkeyCapture(event) {
+      if (['Shift', 'Control', 'Alt', 'Meta'].includes(event.key) ||
+          event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      window.removeEventListener('keydown', finishOverlayHotkeyCapture, true);
+      capturingOverlayHotkey = false;
+      if (event.key === 'Escape') {
+        setButtonLabel(document.getElementById('overlay-hotkey'), `Hotkey: ${state.overlayHotkeyLabel || 'Home'}`);
+        send('overlay_hotkey_capture', { capturing: false });
+        return;
+      }
+      if (!Number.isInteger(event.keyCode) || event.keyCode < 1 || event.keyCode > 255) {
+        setButtonLabel(document.getElementById('overlay-hotkey'), `Hotkey: ${state.overlayHotkeyLabel || 'Home'}`);
+        send('overlay_hotkey_capture', { capturing: false });
+        setMessage('That key cannot be used as a hotkey.', true);
+        return;
+      }
+      setButtonLabel(document.getElementById('overlay-hotkey'), 'Saving hotkey…');
+      send('overlay_hotkey_changed', { virtualKey: event.keyCode });
+    }
+    function initializeControllerTest() {
+      const deadzoneInputs = {
+        left: document.getElementById('left-stick-deadzone'),
+        right: document.getElementById('right-stick-deadzone')
+      };
+      const controllerSelect = document.getElementById('controller-select');
+      const fmt = value => (Number(value) || 0).toFixed(2);
+      const filtered = (x, y, deadzone) => {
+        const magnitude = Math.min(1, Math.hypot(x, y));
+        if (magnitude <= deadzone || magnitude === 0) return [0, 0];
+        const scale = (magnitude - deadzone) / ((1 - deadzone) * magnitude);
+        return [x * scale, y * scale];
+      };
+      function setStick(side, x, y) {
+        const deadzone = Number(deadzoneInputs[side].value) / 100;
+        const [filteredX, filteredY] = filtered(x, y, deadzone);
+        const dot = document.getElementById(`${side}-stick-dot`);
+        dot.style.left = `${50 + Math.max(-1, Math.min(1, filteredX)) * 45}%`;
+        dot.style.top = `${50 - Math.max(-1, Math.min(1, filteredY)) * 45}%`;
+        document.getElementById(`${side}-deadzone-radius`).style.width = `${deadzone * 90}%`;
+        document.getElementById(`${side}-stick-value`).textContent = `Raw X ${fmt(x)}   Y ${fmt(y)}`;
+        document.getElementById(`${side}-filtered-value`).textContent =
+          `Filtered X ${fmt(filteredX)}   Y ${fmt(filteredY)}`;
+      }
+      function refreshOptions() {
+        const selected = controllerSelect.value || 'auto';
+        const options = [
+          { id: 'auto', label: 'Automatically detected controller' },
+          ...nativeControllers,
+          ...browserControllers
+        ];
+        controllerSelect.replaceChildren();
+        for (const controller of options) {
+          const option = document.createElement('option');
+          option.value = controller.id;
+          option.textContent = controller.label;
+          controllerSelect.append(option);
+        }
+        controllerSelect.value = options.some(item => item.id === selected) ? selected : 'auto';
+      }
+      function connectedControllers() {
+        return [...nativeControllers, ...browserControllers];
+      }
+      function browserController(pad) {
+        const buttonNames = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'Back', 'Start', 'LS', 'RS', 'DPadUp', 'DPadDown', 'DPadLeft', 'DPadRight'];
+        const buttons = Object.fromEntries(buttonNames.map((name, index) => [
+          name,
+          !!pad.buttons[index]?.pressed || (index === 6 || index === 7) && (pad.buttons[index]?.value || 0) >= 0.5
+        ]));
+        return {
+          id: `web:${pad.index}`,
+          label: `Gamepad ${pad.index + 1}: ${pad.id.length > 44 ? `${pad.id.slice(0, 41)}…` : pad.id}`,
+          leftX: pad.axes[0] || 0,
+          leftY: -(pad.axes[1] || 0),
+          rightX: pad.axes[2] || 0,
+          rightY: -(pad.axes[3] || 0),
+          buttons,
+          leftTrigger: pad.buttons[6]?.value || 0,
+          rightTrigger: pad.buttons[7]?.value || 0,
+          source: 'Browser'
+        };
+      }
+      function renderButtons(controller) {
+        const pressed = controller?.buttons || {};
+        document.querySelectorAll('[data-controller-button]').forEach(button => {
+          button.classList.toggle('active', !!pressed[button.dataset.controllerButton]);
+        });
+        for (const side of ['left', 'right']) {
+          const percent = Math.round(Math.max(0, Math.min(1, Number(controller?.[`${side}Trigger`]) || 0)) * 100);
+          document.getElementById(`${side}-trigger-fill`).style.width = `${percent}%`;
+          document.getElementById(`${side}-trigger-value`).textContent = `${percent}%`;
+        }
+      }
+      function renderController() {
+        const selection = controllerSelect.value || 'auto';
+        const available = connectedControllers();
+        const selected = selection === 'auto'
+          ? available[0]
+          : available.find(controller => controller.id === selection);
+        const status = document.getElementById('gamepad-status');
+        const help = document.getElementById('controller-help');
+        if (!selected) {
+          status.textContent = 'No controller detected';
+          help.textContent = 'Connect a controller. For Bluetooth, pair it in Windows, then press a controller button here. Xbox-compatible controllers are detected directly by Windows XInput.';
+          setStick('left', 0, 0);
+          setStick('right', 0, 0);
+          renderButtons(null);
+          return;
+        }
+        status.textContent = selected.label;
+        help.textContent = selected.source === 'Windows'
+          ? 'Detected by Windows XInput. Stick input is read directly by the native app.'
+          : 'Detected by the browser Gamepad API. Press any controller button if axes are hidden until user activation.';
+        setStick('left', selected.leftX, selected.leftY);
+        setStick('right', selected.rightX, selected.rightY);
+        renderButtons(selected);
+      }
+      function syncBrowserControllers() {
+        const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : [];
+        const updated = pads.map(browserController);
+        const previousIds = browserControllers.map(pad => pad.id).join('|');
+        const updatedIds = updated.map(pad => pad.id).join('|');
+        browserControllers = updated;
+        if (previousIds !== updatedIds) refreshOptions();
+        renderController();
+      }
+      function poll() {
+        if (currentPanel === 3) syncBrowserControllers();
+        requestAnimationFrame(poll);
+      }
+      function currentDeadzoneSettings() {
+        return Object.fromEntries(Object.entries(deadzoneInputs).map(([key, input]) => [
+          key,
+          Number(input.value) / 100
+        ]));
+      }
+      function updateDeadzoneLabels() {
+        for (const [key, input] of Object.entries(deadzoneInputs)) {
+          document.getElementById(`${key}-stick-deadzone-value`).textContent =
+            (Number(input.value) / 100).toFixed(2);
+        }
+        renderController();
+      }
+      updateControllerDeadzoneValues = updateDeadzoneLabels;
+      function queueDeadzoneSave() {
+        updateDeadzoneLabels();
+        clearTimeout(controllerDeadzoneSaveTimer);
+        controllerDeadzoneSaveTimer = setTimeout(() => {
+          send('controller_deadzones_changed', { deadzones: currentDeadzoneSettings() });
+        }, 250);
+      }
+      Object.values(deadzoneInputs).forEach(input => input.addEventListener('input', queueDeadzoneSave));
+      controllerSelect.addEventListener('change', renderController);
+      renderControllerStatus = controllers => {
+        nativeControllers = controllers.map(controller => ({ ...controller, source: 'Windows' }));
+        refreshOptions();
+        renderController();
+      };
+      document.getElementById('pair-controller').addEventListener('click', () => send('open_bluetooth_settings'));
+      document.getElementById('detect-controller').addEventListener('click', () => {
+        if (navigator.getGamepads) browserControllers = Array.from(navigator.getGamepads()).filter(Boolean).map(browserController);
+        refreshOptions();
+        send('controller_refresh');
+        renderController();
+      });
+      window.addEventListener('gamepadconnected', () => syncBrowserControllers());
+      window.addEventListener('gamepaddisconnected', () => syncBrowserControllers());
+      updateDeadzoneLabels();
+      refreshOptions();
+      requestAnimationFrame(poll);
+    }
+    function setMessage(text, error = false) {
+      message.textContent = text;
+      message.classList.toggle('error', error);
+    }
+    function updateCounter() {
+      const count = Array.from(nameInput.value).length;
+      document.getElementById('counter').textContent = `${count} / 32`;
+      document.getElementById('counter').style.color = count > 32 ? '#ffabb2' : '';
+      updateNameTagPreview();
+    }
+    function updateNameTagPreview() {
+      const tag = document.getElementById('name-tag').value.trim();
+      const enabled = document.getElementById('name-tag-enabled').getAttribute('aria-pressed') === 'true' &&
+        /^[A-Za-z0-9_-]{1,8}$/.test(tag);
+      const prefix = enabled ? `[${tag}] ` : '';
+      const available = Math.max(0, 32 - Array.from(prefix).length);
+      const name = Array.from(nameInput.value || 'Player').slice(0, available).join('');
+      document.getElementById('name-tag-preview').textContent = `${prefix}${name}`;
+    }
+    function setNameTagEnabled(enabled) {
+      const button = document.getElementById('name-tag-enabled');
+      button.setAttribute('aria-pressed', String(enabled));
+      setButtonLabel(button, enabled ? 'Disable tag in name' : 'Enable tag in name');
+      updateNameTagPreview();
+    }
+    function queueNameTagSave() {
+      updateNameTagPreview();
+      clearTimeout(nameTagSaveTimer);
+      const tag = document.getElementById('name-tag').value.trim();
+      const enabled = document.getElementById('name-tag-enabled').getAttribute('aria-pressed') === 'true';
+      if (tag && !/^[A-Za-z0-9_-]{1,8}$/.test(tag)) {
+        setMessage('Use 1–8 letters, numbers, underscores, or hyphens for the tag.', true);
+        return;
+      }
+      if (enabled && !tag) {
+        setMessage('Enter a tag before enabling it.', true);
+        return;
+      }
+      nameTagSaveTimer = setTimeout(() => send('name_tag_changed', { tag, enabled }), 250);
+    }
+    function flushNameTagSave() {
+      clearTimeout(nameTagSaveTimer);
+      const tag = document.getElementById('name-tag').value.trim();
+      const enabled = document.getElementById('name-tag-enabled').getAttribute('aria-pressed') === 'true';
+      if ((tag && !/^[A-Za-z0-9_-]{1,8}$/.test(tag)) || (enabled && !tag)) {
+        queueNameTagSave();
+        return false;
+      }
+      send('name_tag_changed', { tag, enabled });
+      return true;
+    }
+    function wrapButtonLabel(button) {
+      if (button.querySelector('.button-label')) return;
+      const label = document.createElement('span');
+      label.className = 'button-label';
+      while (button.firstChild) label.append(button.firstChild);
+      button.append(label);
+    }
+    function setButtonLabel(button, text) {
+      wrapButtonLabel(button);
+      button.querySelector('.button-label').textContent = text;
+    }
+    document.querySelectorAll('.button').forEach(wrapButtonLabel);
+    function showPanel(name) {
+      const nextPanel = panelNames.indexOf(name);
+      if (nextPanel < 0) return;
+      if (nextPanel === currentPanel) return;
+
+      currentPanel = nextPanel;
+      tabIds.forEach((id, index) => {
+        document.getElementById(id).setAttribute('aria-selected', String(index === nextPanel));
+      });
+      tabs.dataset.active = panelNames[nextPanel];
+      panelTrack.dataset.active = panelNames[nextPanel];
+      panels.forEach((panel, index) => {
+        const active = index === nextPanel;
+        panel.inert = !active;
+        panel.setAttribute('aria-hidden', String(!active));
+      });
+      clearInterval(networkRefreshTimer);
+      clearInterval(controllerRefreshTimer);
+      if (nextPanel === 2) {
+        send('network_stats');
+        networkRefreshTimer = setInterval(() => send('network_stats'), 1000);
+      } else if (nextPanel === 3) {
+        send('controller_refresh');
+        controllerRefreshTimer = setInterval(() => send('controller_refresh'), 150);
+      }
+    }
+    function renderProfiles() {
+      const list = document.getElementById('profile-list');
+      list.replaceChildren();
+      document.getElementById('profile-count').textContent =
+        `${state.profiles.length} saved name${state.profiles.length === 1 ? '' : 's'}`;
+      if (!state.profiles.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.textContent = 'No presets yet. Set your spoofed name, then save the setup here for a quick swap.';
+        list.append(empty);
+        return;
+      }
+      for (const profile of state.profiles) {
+        const row = document.createElement('div');
+        row.className = 'profile' + (profile === state.selectedProfile ? ' selected' : '');
+        const info = document.createElement('div');
+        info.style.minWidth = '0';
+        const title = document.createElement('div');
+        title.className = 'profile-name';
+        title.textContent = profile;
+        const meta = document.createElement('div');
+        meta.className = 'profile-meta';
+        meta.textContent = profile === state.selectedProfile ? 'Currently selected' : 'Saved configuration';
+        info.append(title, meta);
+        const actions = document.createElement('div');
+        actions.className = 'profile-actions';
+        if (profile !== state.selectedProfile) {
+          const select = document.createElement('button');
+          select.className = 'button';
+          select.textContent = 'Select';
+          select.addEventListener('click', () => send('profile_select', { name: profile }));
+          actions.append(select);
+        }
+        const remove = document.createElement('button');
+        remove.className = 'button danger';
+        remove.textContent = 'Delete';
+        remove.setAttribute('aria-label', `Delete ${profile}`);
+        remove.addEventListener('click', () => send('profile_delete', { name: profile }));
+        actions.append(remove);
+        actions.querySelectorAll('.button').forEach(wrapButtonLabel);
+        row.append(info, actions);
+        list.append(row);
+      }
+    }
+    function describeAge(ms) {
+      const seconds = Math.max(0, Math.round((Date.now() - ms) / 1000));
+      if (seconds < 60) return `${seconds}s ago`;
+      const minutes = Math.round(seconds / 60);
+      if (minutes < 60) return `${minutes} min ago`;
+      return `${Math.round(minutes / 60)} h ago`;
+    }
+    function renderNameRequests() {
+      const requests = Array.isArray(state.nameRequests) ? state.nameRequests : [];
+      document.getElementById('name-request-count').textContent = `(${requests.length} request${requests.length === 1 ? '' : 's'})`;
+      const list = document.getElementById('name-request-list');
+      list.replaceChildren();
+      for (const item of requests) {
+        const row = document.createElement('li');
+        const time = new Date(Number(item.timestampMs)).toLocaleTimeString();
+        const meta = document.createElement('span');
+        meta.textContent = `${time} · ${item.host}${item.path} · `;
+        row.append(meta, document.createTextNode(`${item.name}${item.changed ? '' : ' (already current)'}`));
+        list.append(row);
+      }
+    }
+    function renderServedStatus() {
+      renderNameRequests();
+      const served = state.lastServed || {};
+      const box = document.getElementById('served-status');
+      const nameEl = document.getElementById('served-name');
+      const detail = document.getElementById('served-detail');
+      const sent = Number(served.timestampMs) > 0;
+      const pending = !!state.active && sent && served.name !== state.proxyDisplayName;
+      box.classList.toggle('pending', pending);
+      box.classList.toggle('current', !!state.active && sent && !pending);
+      if (!sent) {
+        nameEl.textContent = 'Nothing sent yet';
+        detail.textContent = state.active
+          ? 'Armed. Launch or restart Rocket League from this app to apply your name.'
+          : 'Activate the proxy, then launch or restart Rocket League from this app.';
+        return;
+      }
+      nameEl.textContent = served.name;
+      detail.textContent = pending
+        ? `${describeAge(served.timestampMs)} · New name "${state.proxyDisplayName}" is waiting for the game's next request. Do something in-game that loads profiles (see the list below).`
+        : `${describeAge(served.timestampMs)} · The game has your current name.`;
+    }
+    function applyGameStatus(gameState) {
+      const launchButton = document.getElementById('launch-game');
+      launchButton.hidden = gameState.gameStatusKnown !== true || gameState.gameRunning === true || gameState.gameStarting === true;
+      launchButton.disabled = !!state.busy || gameState.gameStatusKnown !== true || gameLaunchPending;
+      document.getElementById('game-launch-status').textContent = gameState.gameStatusKnown !== true
+        ? 'Rocket League process status is unavailable.'
+        : gameState.gameRunning ? 'Rocket League is running.'
+        : gameState.gameStarting ? 'Rocket League is starting (Easy Anti-Cheat)…'
+        : gameLaunchPending ? 'Rocket League launch requested…'
+        : 'Rocket League is not running.';
+    }
+    function applyState(next) {
+      state = next;
+      if (document.activeElement !== nameInput) nameInput.value = state.displayName || '';
+      if (document.activeElement !== document.getElementById('name-tag')) {
+        document.getElementById('name-tag').value = state.nameTag || '';
+      }
+      setNameTagEnabled(!!state.nameTagEnabled);
+      const deadzones = state.controllerDeadzones || {};
+      for (const key of ['left', 'right']) {
+        const inputId = `${key}-stick-deadzone`;
+        const input = document.getElementById(inputId);
+        if (document.activeElement !== input && Number.isFinite(Number(deadzones[key]))) {
+          input.value = String(Math.round(Number(deadzones[key]) * 100));
+        }
+      }
+      updateControllerDeadzoneValues();
+      updateCounter();
+      renderProfiles();
+      document.getElementById('status-pill').classList.toggle('active', !!state.active);
+      document.getElementById('status-label').textContent = state.busy
+        ? state.restartRestoresProxy ? 'Restoring & restarting…' : 'Restarting Rocket League…'
+        : state.windowsProxyInUse ? 'Applying name…'
+        : state.active ? 'Spoofer armed' : 'Spoofer offline';
+      if (state.gameRunning) {
+        gameLaunchPending = false;
+        clearTimeout(gameLaunchTimeout);
+      } else if (gameLaunchPending && state.error) {
+        gameLaunchPending = false;
+        clearTimeout(gameLaunchTimeout);
+      }
+      applyGameStatus(state);
+      renderServedStatus();
+      document.getElementById('cert-status').textContent = state.certificate
+        ? 'Installed for the current Windows user'
+        : 'Not installed — HTTPS interception will not work';
+      document.getElementById('deactivate').disabled = !state.active || !!state.busy;
+      document.getElementById('activate').disabled = !!state.active || !!state.busy;
+      document.getElementById('recover').disabled = !!state.busy;
+      document.getElementById('restart-game').disabled = !state.active || !!state.busy;
+      document.getElementById('install-cert').disabled = !!state.busy;
+      document.getElementById('remove-cert').disabled = !!state.busy;
+      document.getElementById('save-profile').disabled = !!state.busy;
+      setButtonLabel(document.getElementById('overlay-toggle'), state.overlayEnabled
+        ? 'Disable overlay' : 'Enable overlay');
+      setButtonLabel(document.getElementById('overlay-hotkey'), capturingOverlayHotkey
+        ? 'Press a key · Esc cancels'
+        : `Hotkey: ${state.overlayHotkeyLabel || 'Home'}`);
+      const network = state.network || {};
+      document.getElementById('network-status').classList.toggle('active', !!network.running);
+      document.getElementById('network-status-label').textContent = network.running
+        ? `Relay live · 127.0.0.1:${network.port ?? 18080}` : 'Relay offline';
+      document.getElementById('network-total').textContent = network.totalConnections ?? 0;
+      document.getElementById('network-intercepted').textContent = network.interceptedConnections ?? 0;
+      document.getElementById('network-tunneled').textContent = network.tunneledConnections ?? 0;
+      document.getElementById('network-rewritten').textContent = network.rewrittenResponses ?? 0;
+      document.getElementById('network-failed').textContent = network.failedConnections ?? 0;
+      document.getElementById('network-active').textContent = network.activeConnections ?? 0;
+      document.getElementById('network-last-host').textContent = network.lastHost || 'No traffic yet';
+      document.getElementById('network-last-error').textContent = network.lastError || 'None';
+      document.getElementById('network-test-status').textContent = network.testStatus || 'Not run yet.';
+      document.getElementById('network-details').classList.toggle('error', !!network.testError || !!network.lastError);
+      const activityList = document.getElementById('network-activity-list');
+      activityList.replaceChildren();
+      const recentActivity = Array.isArray(network.recentActivity) ? network.recentActivity : [];
+      if (!recentActivity.length) {
+        const empty = document.createElement('div');
+        empty.className = 'network-activity-empty';
+        empty.textContent = 'No proxy activity yet. Only traffic routed through this app appears here.';
+        activityList.append(empty);
+      } else {
+        for (const activity of recentActivity) {
+          const row = document.createElement('div');
+          row.className = 'network-activity-row';
+          const time = document.createElement('span');
+          time.className = 'network-activity-time';
+          time.textContent = Number.isFinite(activity.timestampMs)
+            ? new Date(activity.timestampMs).toLocaleTimeString()
+            : '—';
+          const destination = document.createElement('span');
+          destination.className = 'network-activity-host';
+          destination.textContent = activity.host || 'Unknown host';
+          const route = document.createElement('small');
+          route.className = 'network-activity-route';
+          route.textContent = activity.detail
+            ? `${activity.route || 'Proxy'} · ${activity.detail}`
+            : activity.route || 'Proxy';
+          destination.append(route);
+          const result = document.createElement('span');
+          result.className = `network-activity-result${activity.result === 'Failed' ? ' failed' : ''}`;
+          result.textContent = `${activity.result || 'Completed'} · ${Number(activity.durationMs) || 0} ms`;
+          row.append(time, destination, result);
+          activityList.append(row);
+        }
+      }
+      document.getElementById('network-test').disabled = !network.running || !!state.busy;
+      document.getElementById('network-reset').disabled = !!state.busy;
+      if (state.status) setMessage(state.status, !!state.error);
+    }
+    tabIds.forEach((id, index) => {
+      document.getElementById(id).addEventListener('click', () => showPanel(panelNames[index]));
+    });
+    tabs.addEventListener('keydown', event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const nextPanel = event.key === 'Home' ? 0
+        : event.key === 'End' ? panelNames.length - 1
+        : (currentPanel + (event.key === 'ArrowRight' ? 1 : panelNames.length - 1)) % panelNames.length;
+      const tab = document.getElementById(tabIds[nextPanel]);
+      tab.focus();
+      showPanel(panelNames[nextPanel]);
+    });
+    nameInput.addEventListener('input', () => {
+      updateCounter();
+      clearTimeout(saveTimer);
+      const count = Array.from(nameInput.value).length;
+      const valid = nameInput.value.trim().length > 0 && !/[\r\n\0]/.test(nameInput.value) && count <= 32;
+      autoSave.textContent = valid ? '◌  Saving…' : '●  Enter a valid name';
+      autoSave.classList.toggle('waiting', true);
+      if (!valid) return;
+      saveTimer = setTimeout(() => send('name_changed', { name: nameInput.value }), 350);
+    });
+    document.getElementById('name-tag').addEventListener('input', queueNameTagSave);
+    document.getElementById('name-tag-enabled').addEventListener('click', () => {
+      const button = document.getElementById('name-tag-enabled');
+      const enabled = button.getAttribute('aria-pressed') !== 'true';
+      const tag = document.getElementById('name-tag').value.trim();
+      if (enabled && !/^[A-Za-z0-9_-]{1,8}$/.test(tag)) {
+        setMessage('Enter a valid 1–8 character tag before enabling it.', true);
+        return;
+      }
+      setNameTagEnabled(enabled);
+      queueNameTagSave();
+    });
+    document.getElementById('save-profile').addEventListener('click', () => send('profile_save', { name: nameInput.value }));
+    document.getElementById('activate').addEventListener('click', () => {
+      clearTimeout(saveTimer);
+      if (!flushNameTagSave()) return;
+      send('activate', { name: nameInput.value });
+    });
+    document.getElementById('deactivate').addEventListener('click', () => send('deactivate'));
+    document.getElementById('recover').addEventListener('click', () => {
+      clearTimeout(saveTimer);
+      if (!flushNameTagSave()) return;
+      send('recover', { name: nameInput.value });
+    });
+    document.getElementById('restart-game').addEventListener('click', () => {
+      clearTimeout(saveTimer);
+      if (!flushNameTagSave()) return;
+      send('restart_game', { name: nameInput.value });
+    });
+    document.getElementById('launch-game').addEventListener('click', () => {
+      gameLaunchPending = true;
+      document.getElementById('launch-game').disabled = true;
+      document.getElementById('game-launch-status').textContent = 'Requesting launch through your game launcher…';
+      clearTimeout(gameLaunchTimeout);
+      gameLaunchTimeout = setTimeout(() => {
+        gameLaunchPending = false;
+        applyState(state);
+      }, 30000);
+      send('launch_game');
+    });
+    document.getElementById('install-cert').addEventListener('click', () => send('install_certificate'));
+    document.getElementById('remove-cert').addEventListener('click', () => send('remove_certificate'));
+    document.getElementById('network-test').addEventListener('click', () => send('network_test'));
+    document.getElementById('network-reset').addEventListener('click', () => send('network_reset'));
+    document.getElementById('export-logs').addEventListener('click', () => send('export_logs'));
+    document.getElementById('overlay-toggle').addEventListener('click', () => {
+      send('overlay_enable', { enabled: !state.overlayEnabled });
+    });
+    document.getElementById('overlay-hotkey').addEventListener('click', () => {
+      if (capturingOverlayHotkey) return;
+      capturingOverlayHotkey = true;
+      setButtonLabel(document.getElementById('overlay-hotkey'), 'Press a key · Esc cancels');
+      send('overlay_hotkey_capture', { capturing: true });
+      window.addEventListener('keydown', finishOverlayHotkeyCapture, true);
+    });
+    window.chrome.webview.addEventListener('message', event => {
+      if (event.data && event.data.type === 'state') {
+        applyState(event.data);
+        autoSave.textContent = '●  Saved automatically';
+        autoSave.classList.remove('waiting');
+      } else if (event.data && event.data.type === 'game_status') {
+        state = { ...state, ...event.data };
+        if (event.data.gameRunning) {
+          gameLaunchPending = false;
+          clearTimeout(gameLaunchTimeout);
+        }
+        applyGameStatus(state);
+        renderServedStatus();
+      } else if (event.data && event.data.type === 'controller_status') {
+        renderControllerStatus(event.data.controllers || []);
+      }
+    });
+    initializeControllerTest();
+    send('ready');
+  </script>
+</body>
+</html>

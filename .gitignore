@@ -1,0 +1,26 @@
+# Build output
+build/
+dist/
+out/
+RLNameStudio-Cpp/build/
+RLNameStudio-Cpp/dist/
+RLNameStudio-Cpp/out/
+
+# Local-only working folders (never publish these)
+backup-*/
+.graph-indexer/
+
+# Visual Studio / MSVC
+.vs/
+.vscode/
+*.user
+*.suo
+*.pdb
+*.ilk
+*.obj
+*.exe
+*.log
+
+# OS cruft
+Thumbs.db
+Desktop.ini

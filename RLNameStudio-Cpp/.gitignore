@@ -1,0 +1,12 @@
+build/
+dist/
+out/
+.vs/
+.vscode/
+*.user
+*.suo
+*.pdb
+*.ilk
+*.obj
+*.exe
+*.log

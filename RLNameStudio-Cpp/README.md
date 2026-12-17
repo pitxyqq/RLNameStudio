@@ -1,0 +1,97 @@
+# RL Name Studio — Native C++ Edition (v2.1.0)
+
+This is a Windows-native C++/Win32 rewrite of the RL Name Studio custom source project. It builds a GUI executable named `RLNameStudio.exe`; it does not need Python at runtime. Its embedded HTML/CSS interface is hosted by Microsoft Edge WebView2. OpenSSL and nlohmann/json support TLS and JSON response parsing.
+
+## Features
+
+- Embedded HTML/CSS interface; the page is packaged inside the executable, so no separate UI files are needed.
+- The header's **Enable overlay** button hides the app and registers a configurable global keyboard hotkey (default **Home**). Press the key to bring RL Name Studio to the foreground over other windows, release the cursor clip, and toggle it back to hidden; the key binding is saved locally. Disable the overlay from the header to release the hotkey and turn off always-on-top behavior.
+- Automatically saves a valid display name as it is edited.
+- Name changes reach the proxy instantly. Rocket League asks for its profile when it logs in to Epic (at startup, and sometimes later in a session), and each answer carries the current name. The **Last sent to the game** panel shows the name and time of the last answer and flags a new name still waiting for the game's next request. Its **Find your refresh trigger** list records every name request (time, endpoint path with IDs masked, name sent), so you can find which in-game action makes the game fetch the name again without a restart. Name responses are sent with `Cache-Control: no-store` and without `ETag`/`Last-Modified`, so no HTTP cache can hand the game an old name. **Restart Rocket League** is the reliable way to apply a new name: it asks the game to close normally (it is never force-closed; if it is still open after 20 seconds the app asks you to close it), relaunches it, and reports how many seconds passed until the game received the name. If the game asks again but the screen keeps the old name, it is drawing its own stored copy and only a restart changes it.
+- The Name Studio page includes an optional name tag saved in `%APPDATA%\RLNameStudioCpp\config.json`. Its preview is always visible; enabling the tag prepends it to the display name returned in supported proxied profile responses, up to the 32-character display-name limit. This does not change Rocket League's club tag or account data on Epic/Psyonix servers.
+- Save, select, and delete named configurations from the **Name configs** tab. The current name and profiles persist under `%APPDATA%\RLNameStudioCpp\config.json`.
+- The **Experiments** tab provides local proxy connection/interception/tunnel/error counters, the last observed host and error, a loopback-only listener check, and a bounded recent-activity timeline showing destination host, proxy route, outcome, and duration. Inspected connections, and plain-HTTP or failed connections from Rocket League, are appended to `%APPDATA%\RLNameStudioCpp\network.log` (connections from unrelated apps are counted and shown only as "Another app", and not written to disk); **Export logs…** combines that history with the app operational log into a user-selected text file. Logs include connection metadata, not HTTP headers/bodies, and only cover traffic routed through this app.
+- The **Controller** tab shows live stick positions, mapped button presses, trigger travel, and separate adjustable deadzones for the left and right stick. Deadzone settings persist locally; each radius is visible on its stick display and the filtered stick value updates live. These filters apply only to input displayed inside RL Name Studio. Windows XInput supports Xbox-compatible controllers, and WebView2's Gamepad API can expose other devices. The tab includes a shortcut to Windows Bluetooth settings.
+- Local proxy binds only to loopback, preferring `127.0.0.1:18080` (8080 is avoided because local tools run their own servers there). If another program owns it, it takes the first free port up to 18089 and writes that exact port into the Windows proxy setting; the Experiments tab shows the live port. The bind is exclusive, so no other process can share the port.
+- Only two endpoints are inspected: `api.epicgames.dev` and `account-public-service-*.epicgames.com` (the hosts that returned the account `displayName` in captured logs), and only when the connection comes from `RocketLeague.exe` (identified by its loopback TCP connection). The Epic Games Launcher and any other app reaching those hosts get a plain tunnel, logged as **Epic passthrough**. Friends, presence, party, store, telemetry and voice hosts are never inspected. Upstream TLS is verified. The proxy changes a root `displayName` property, or the entry of a one-element array; multi-entry arrays (batch lookups of friends or party members) are never touched.
+- For other HTTPS CONNECT destinations, opens a byte-for-byte TCP tunnel without terminating their TLS; tunnels idle for 10 minutes are closed. Ordinary HTTP proxy requests are forwarded one request per connection with bodies streamed.
+- **Windows proxy settings are borrowed, not kept.** Activating only starts the local listener. The per-user Windows proxy is set when you click **Launch** or **Restart Rocket League** and put back as soon as the game has asked for your name, or after 3 minutes. Rocket League reads the setting once at startup and keeps using the listener, so keep the app open while you play. A game started outside the app does not use the proxy.
+- If another program changes the Windows proxy while it is borrowed, the app leaves that newer setting alone instead of overwriting it. The setting is also put back when you sign out or shut down.
+- Loopback, link-local and private LAN addresses (`localhost`, `127.*`, `10.*`, `172.16-31.*`, `192.168.*`, `169.254.*`) bypass the proxy entirely.
+- Only JSON responses up to 8 MiB from inspected connections are buffered for the display-name check; every other response is streamed through without being held in memory.
+- The upstream TLS context (with the Windows trust store) is built once per activation, and per-host TLS contexts are cached, so inspected connections no longer reload certificates each time. At most 512 connections are handled at once; extra connections get `503`.
+- `app.log` and `network.log` rotate to `.1` at 4 MiB.
+- Uses an explicit, app-specific local CA. Installation is a separate user-confirmed action and only targets the current user's Windows `ROOT` certificate store. It does not silently install to `Local Machine`. The CA is name-constrained to `api.epicgames.dev` and `epicgames.com` and limited to server authentication, so software that enforces these restrictions rejects it for any other site. A CA from an earlier version is replaced, after a prompt, the next time you activate.
+- Snapshots the current user's proxy values before editing them and provides deactivation, restoration, an immediate **Restore & restart** action, and a separate **Restart Rocket League** action that keeps the local listener running.
+- Detects whether `RocketLeague.exe` is running and shows **Launch Rocket League** only when process detection confirms it is stopped. It checks every two seconds, so the button returns shortly after Rocket League closes. The button starts the detected Steam or Epic installation; when the proxy is armed it also borrows the Windows proxy setting for the start.
+- Writes operational logs under `%APPDATA%\RLNameStudioCpp\app.log` and proxy connection metadata under `%APPDATA%\RLNameStudioCpp\network.log`. Resetting visible counters does not delete either log file.
+
+## Important limitations
+
+- The Windows Release executable has been compiled successfully. Live Rocket League compatibility has not been tested.
+- This is a normal topmost desktop window, not an injected in-game overlay. It can take focus and provide a usable mouse cursor while shown, but Rocket League's exclusive fullscreen mode may cover it or behave differently; borderless/windowed mode is recommended. The hotkey only toggles this app and does not alter game input or game files.
+- The UI is embedded, and the executable also contains Microsoft's signed WebView2 Runtime bootstrapper. If the runtime is missing on a target PC, the app offers to install it for the current user; this first install requires internet access. The Evergreen runtime updates itself through Microsoft Edge Update.
+- The implementation handles HTTP/1.1 inside CONNECT. It advertises only HTTP/1.1 to the inspected endpoint. It is not a general-purpose proxy and may not work if the game uses certificate pinning, a different protocol, or changed API response shapes.
+- The name tag changes only the display name returned in supported proxied profile responses. It does not change Rocket League's club tag or account data on Epic/Psyonix servers. Real in-game cosmetic swaps require a separate compatible local mod/plugin or game-file modification; this app does not install or automate those methods.
+- Controller detection is not a universal Bluetooth/HID enumerator: XInput covers compatible devices, while other controllers must be exposed to WebView2 through the browser Gamepad API. Pairing is performed by Windows, opened from the Controller tab; press a controller button if WebView2 only reveals it after user interaction. The visualizer is not a hardware polling-rate benchmark. The deadzone controls filter only RL Name Studio's displayed input; they do not affect Rocket League or other applications. Windows does not expose a supported user-mode API for system-wide controller-axis filtering; that requires a separate virtual-controller/filter driver. For other apps, use their built-in controller settings or the controller manufacturer's software.
+- The project intentionally doesn't disable upstream TLS verification. Upstream server certificates are verified against the Windows Current User and Local Machine ROOT/CA stores loaded into OpenSSL.
+- Installing a local CA is security-sensitive: trusted local software could use it to sign certificates. Install only after understanding the risk. The GUI names and removes only the CA generated by this app; it does not delete other certificates.
+- Windows proxy settings are per-user, so while they are borrowed (during a game start) a routing rule (PAC, served by the listener) sends only the two Epic name hosts to this app and everything else direct, or to your own `host:port` proxy if you use one. The static proxy value is set as well, for programs that ignore routing rules. Those still pass through: their HTTPS is tunnelled without being decrypted, their plain HTTP is forwarded, and the sites they visit are not shown or logged. If you use your own routing script (`AutoConfigURL`), it is not applied during a game start. A program that first starts in that moment, such as the Epic Games Launcher, may keep using the listener until it restarts, so open the launcher beforehand. Closing the app automatically stops its proxy and restores the saved settings; if restoration fails, the app stays open and asks you to retry. If Windows forcibly terminates the app, it attempts recovery from the saved snapshot the next time it starts.
+- This project is unaffiliated with Psyonix/Epic. Use within the game and service rules.
+
+## Build on Windows 11
+
+1. Install **Visual Studio 2022 or 2026** and select the **Desktop development with C++** workload. Ensure CMake tools and a Windows 10/11 SDK are included.
+2. Install [vcpkg](https://github.com/microsoft/vcpkg) and bootstrap it once. For example, in PowerShell:
+
+   ```powershell
+   git clone https://github.com/microsoft/vcpkg C:\dev\vcpkg
+   & C:\dev\vcpkg\bootstrap-vcpkg.bat
+   ```
+3. Set `VCPKG_ROOT` to that folder. Example in PowerShell:
+
+   ```powershell
+   setx VCPKG_ROOT C:\dev\vcpkg
+   ```
+
+   Close and reopen the terminal after using `setx`.
+4. From the repository's outer folder, double-click `build.bat`. It runs this project's build, refreshes the optional portable ZIP, and prints the exact executable path. You can also run this folder's `build.bat` directly.
+5. The first build downloads OpenSSL, nlohmann-json, the WebView2 SDK, and Microsoft's WebView2 bootstrapper. The signed bootstrapper is verified before it is embedded in the release executable, which is placed at:
+
+   `build\Release\RLNameStudio.exe`
+
+The build script prefers Visual Studio 2026 and falls back to Visual Studio 2022. It uses vcpkg's CMake toolchain with the `x64-windows-static` triplet, so OpenSSL DLLs do not need to sit next to the EXE. Builds are incremental, including when the embedded HTML changes. The build output is a single portable EXE; the optional ZIP contains that EXE and this portable guide.
+
+## First run
+
+1. Start `RLNameStudio.exe` normally (administrator privileges aren't requested).
+2. Edit the display name; valid changes are saved automatically.
+3. Open **Name configs** and choose **Save current name** to add a reusable profile. Select or delete saved profiles there.
+4. Click **Activate Proxy**. The app will explain and ask before installing its local CA if that certificate is not installed yet.
+5. Click **Launch Rocket League**, or **Restart Rocket League** if it is already running. Keep the app open while you play.
+6. Click **Deactivate & restore** when finished.
+7. The UI can remove only its own CA certificate. Do this when you no longer need interception.
+8. If Rocket League is not running, use **Launch Rocket League** to open its detected Epic Games or Steam installation. **Restart Rocket League** asks the game to close and relaunches it through that installation while the listener keeps running; use it after changing the display name to apply the new name. **Restore & restart** does the same after restoring the saved Windows proxy settings.
+
+## Moving the executable
+
+Copy `build\Release\RLNameStudio.exe` to another 64-bit Windows PC and run it; no companion files are needed. The EXE contains its HTML interface, statically linked OpenSSL, and Microsoft's signed WebView2 bootstrapper. If WebView2 is missing, the app asks permission and installs the runtime for the current Windows user. Internet access is needed only for this first-time runtime installation. The Evergreen runtime then updates itself through Microsoft Edge Update. No Visual Studio, CMake, vcpkg, or OpenSSL installation is needed on the target.
+
+Name settings and saved profiles are per-Windows-user files in `%APPDATA%\RLNameStudioCpp`; the app-specific certificate and proxy settings are also per-user Windows state. They are not copied with the EXE or optional ZIP. The local CA remains a separately confirmed, per-user installation.
+
+## Recovery / troubleshooting
+
+- If another app uses port 18080 the proxy moves to the next free port (up to 18089) automatically. Requests addressed to the proxy's own port are refused with `508 Loop Detected` instead of looping. To change the range, edit `kDefaultProxyPort` / `kProxyPortAttempts` in `src/proxy_server.h` and rebuild.
+- If activation fails, use **Restore & restart** to retry restoring the saved proxy settings, then inspect `%APPDATA%\RLNameStudioCpp\app.log`.
+- If the app was forcibly closed after the proxy settings changed, launch it again; it attempts to restore a leftover recovery snapshot. If that fails, keep the app open and use **Restore & restart** to retry.
+- If upstream TLS validation fails, don't disable verification. Review the log, Windows trust stores, and endpoint compatibility.
+- **Restore & restart** requires Rocket League to be installed through Epic Games or Steam. It restores proxy settings before attempting to restart the game; if it cannot locate the game or launcher, the proxy remains restored and the app reports the problem.
+
+## Dependencies
+
+- Visual Studio 2022 or 2026, C++20, Windows 10/11 SDK
+- CMake 3.24+
+- vcpkg packages specified in `vcpkg.json`: `openssl`, `nlohmann-json`, `webview2`
+- A network connection during the first build to download the Microsoft-signed WebView2 Runtime bootstrapper
+
+Original project: https://github.com/borgox/RL-Name-Changer
