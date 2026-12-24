@@ -15,16 +15,28 @@
 
 namespace {
 using Json = nlohmann::json;
-constexpr wchar_t kKeyPath[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+// The tests build this file against their own key and without the notification below: calling
+// WinINET can copy values into the real settings even from a process that redirects HKCU.
+#ifndef RLNS_INTERNET_SETTINGS_KEY
+#define RLNS_INTERNET_SETTINGS_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
+#endif
+constexpr wchar_t kKeyPath[] = RLNS_INTERNET_SETTINGS_KEY;
 constexpr std::array<const wchar_t*, 5> kValueNames = {
     L"ProxyEnable", L"ProxyServer", L"ProxyOverride", L"AutoConfigURL", L"AutoDetect"
 };
 
 // Windows mirrors the values above into these binary blobs and keeps old strings in them after
 // the values are deleted, so they are saved and put back as well.
-constexpr wchar_t kConnectionsPath[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\Connections";
+constexpr wchar_t kConnectionsPath[] = RLNS_INTERNET_SETTINGS_KEY L"\\Connections";
 constexpr std::array<const wchar_t*, 2> kBlobNames = {L"DefaultConnectionSettings", L"SavedLegacySettings"};
 constexpr std::size_t kBlobCounterOffset = 4; // DWORD that increases with every change
+
+void notify_windows() {
+#ifndef RLNS_NO_WININET_NOTIFY
+    InternetSetOptionW(nullptr, INTERNET_OPTION_SETTINGS_CHANGED, nullptr, 0);
+    InternetSetOptionW(nullptr, INTERNET_OPTION_REFRESH, nullptr, 0);
+#endif
+}
 
 std::string to_utf8(const std::wstring& text) {
     if (text.empty()) return {};
@@ -148,8 +160,7 @@ std::vector<std::string> restore_snapshot(const Json& snapshot, bool static_valu
     RegCloseKey(key);
     // Skipped when another program changed something meanwhile: the blobs then hold its values.
     if (static_values && auto_config) restore_connection_blobs(snapshot, failures);
-    InternetSetOptionW(nullptr, INTERNET_OPTION_SETTINGS_CHANGED, nullptr, 0);
-    InternetSetOptionW(nullptr, INTERNET_OPTION_REFRESH, nullptr, 0);
+    notify_windows();
     return failures;
 }
 
@@ -250,8 +261,7 @@ bool WindowsProxySettings::activate(unsigned short port, std::string& error) {
         else error += " Recovery also reported: " + failures.front();
         return false;
     }
-    InternetSetOptionW(nullptr, INTERNET_OPTION_SETTINGS_CHANGED, nullptr, 0);
-    InternetSetOptionW(nullptr, INTERNET_OPTION_REFRESH, nullptr, 0);
+    notify_windows();
     app::log_line("WARN", "Windows per-user proxy settings updated to " + std::string(kProxyHost) + ":" + std::to_string(port) + "; recovery snapshot saved.");
     error.clear();
     return true;

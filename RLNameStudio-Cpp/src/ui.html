@@ -220,6 +220,7 @@
     .button:disabled::before { display: none; }
     .button:disabled:hover { border-color: rgba(203,215,255,.14); box-shadow: inset 0 1px 0 rgba(255,255,255,.09); }
     .divider { height: 1px; margin: 19px 0 16px; background: var(--line); }
+    .play-status { display: block; margin-top: 8px; color: var(--muted); font-size: 11px; }
     .proxy-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
     .proxy-row strong { display: block; font-size: 13px; }
     .proxy-row small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
@@ -385,9 +386,10 @@
             <div class="tag-preview"><span>Live name preview</span><strong id="name-tag-preview">Player</strong><small id="name-tag-help">Preview stays live. When enabled, the tag is added to supported proxied profile responses. Your actual club tag stays untouched.</small></div>
           </div>
           <div class="actions">
-            <button id="activate" class="button primary">Activate proxy&nbsp; →</button>
-            <button id="deactivate" class="button">Disarm &amp; restore</button>
+            <button id="play" class="button primary" disabled>Play with this name&nbsp; →</button>
+            <button id="deactivate" class="button">Stop</button>
           </div>
+          <small id="game-launch-status" class="play-status">Checking Rocket League status…</small>
           <div id="served-status" class="served-status">
             <span class="served-label">Last sent to the game</span>
             <strong id="served-name">Nothing sent yet</strong>
@@ -400,16 +402,18 @@
           </div>
           <div class="divider"></div>
           <div class="proxy-row">
-            <div><strong>Ready to roll?</strong><small>Arm the proxy, then start the game from here. If it is already open, Restart asks it to close normally and starts it again. Keep this app open while you play.</small></div>
-            <div>
-              <div class="actions">
-                <button id="launch-game" class="button primary" hidden>Launch Rocket League</button>
-                <button id="restart-game" class="button primary">Restart Rocket League</button>
-                <button id="recover" class="button">Restore &amp; restart</button>
-              </div>
-              <small id="game-launch-status">Checking Rocket League status…</small>
-            </div>
+            <div><strong>One click, then play</strong><small>Play turns the proxy on and starts the game. Once your name arrives, the app moves to the tray, and it stops by itself about 10 seconds after the game closes.</small></div>
           </div>
+          <details class="name-requests">
+            <summary>Manual controls</summary>
+            <small class="play-status" style="margin-bottom: 10px">The same steps one at a time. Launch starts the game with your name only if the proxy is on. Restore &amp; restart turns the proxy off and restarts the game with your real name.</small>
+            <div class="actions">
+              <button id="activate" class="button">Activate proxy only</button>
+              <button id="launch-game" class="button" hidden>Launch Rocket League</button>
+              <button id="restart-game" class="button">Restart Rocket League</button>
+              <button id="recover" class="button">Restore &amp; restart</button>
+            </div>
+          </details>
           <div class="notice"><b>How the spoof works</b><br>The local proxy only opens Rocket League's own requests to the two Epic account endpoints that carry your display name. Windows proxy settings are changed only while the game starts, then put back as soon as your name arrives (3 minutes at most). During that moment, browsers and most other apps are told to skip this app. Any that still pass through are forwarded without being decrypted, and the sites they visit are not shown or logged.</div>
         </article>
 
@@ -915,8 +919,8 @@
       if (!sent) {
         nameEl.textContent = 'Nothing sent yet';
         detail.textContent = state.active
-          ? 'Armed. Launch or restart Rocket League from this app to apply your name.'
-          : 'Activate the proxy, then launch or restart Rocket League from this app.';
+          ? 'Armed. Press Play to start the game with your name.'
+          : 'Press Play to start Rocket League with your name.';
         return;
       }
       nameEl.textContent = served.name;
@@ -928,6 +932,11 @@
       const launchButton = document.getElementById('launch-game');
       launchButton.hidden = gameState.gameStatusKnown !== true || gameState.gameRunning === true || gameState.gameStarting === true;
       launchButton.disabled = !!state.busy || gameState.gameStatusKnown !== true || gameLaunchPending;
+      const playButton = document.getElementById('play');
+      const gameOpen = gameState.gameRunning === true;
+      playButton.dataset.restart = gameOpen ? 'true' : 'false';
+      setButtonLabel(playButton, gameOpen ? 'Restart game with this name' : 'Play with this name  →');
+      playButton.disabled = !!state.busy || gameState.gameStatusKnown !== true || gameState.gameStarting === true || gameLaunchPending;
       document.getElementById('game-launch-status').textContent = gameState.gameStatusKnown !== true
         ? 'Rocket League process status is unavailable.'
         : gameState.gameRunning ? 'Rocket League is running.'
@@ -1088,6 +1097,11 @@
       queueNameTagSave();
     });
     document.getElementById('save-profile').addEventListener('click', () => send('profile_save', { name: nameInput.value }));
+    document.getElementById('play').addEventListener('click', event => {
+      clearTimeout(saveTimer);
+      if (!flushNameTagSave()) return;
+      send('play', { name: nameInput.value, restart: event.currentTarget.dataset.restart === 'true' });
+    });
     document.getElementById('activate').addEventListener('click', () => {
       clearTimeout(saveTimer);
       if (!flushNameTagSave()) return;

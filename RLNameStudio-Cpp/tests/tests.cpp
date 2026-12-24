@@ -1,0 +1,358 @@
+// Tests for the parts that touch security or Windows settings.
+// They never change the real proxy settings, install a certificate, or contact Epic.
+#include "app_util.h"
+#include "cert_manager.h"
+#include "proxy_server.h"
+#include "win_proxy_settings.h"
+
+#include <windows.h>
+#include <wincrypt.h>
+#include <winhttp.h>
+#include <openssl/pem.h>
+#include <openssl/x509v3.h>
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+std::filesystem::path g_dir; // Fresh folder for this process.
+int g_network_log_lines = 0;
+int g_failures = 0;
+
+void check(bool ok, const char* name) {
+    std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
+    if (!ok) ++g_failures;
+}
+}
+
+// Stand-ins for app_util.cpp, so nothing is read from or written to the user's app folder.
+namespace app {
+std::filesystem::path app_dir() { return g_dir; }
+std::filesystem::path recovery_path() { return g_dir / L"proxy_recovery.json"; }
+std::string wide_to_utf8(const std::wstring& text) {
+    std::string out;
+    for (const wchar_t c : text) out += static_cast<char>(c);
+    return out;
+}
+void log_line(std::string_view level, std::string_view message) {
+    std::printf("  log %.*s: %.*s\n", static_cast<int>(level.size()), level.data(), static_cast<int>(message.size()), message.data());
+}
+void log_network_activity(std::uint64_t, std::string_view, std::string_view, std::string_view, std::uint64_t, std::string_view) {
+    ++g_network_log_lines;
+}
+}
+
+namespace {
+constexpr wchar_t kRealKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+constexpr wchar_t kTestRoot[] = L"Software\\RLNameStudioTests";
+
+std::string read_file(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+// ---- certificates ---------------------------------------------------------
+X509* parse_certificate(const std::string& pem) {
+    BIO* bio = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()));
+    X509* cert = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
+    BIO_free(bio);
+    return cert;
+}
+
+PCCERT_CONTEXT to_windows(X509* cert) {
+    unsigned char* der = nullptr;
+    const int size = i2d_X509(cert, &der);
+    PCCERT_CONTEXT context = CertCreateCertificateContext(X509_ASN_ENCODING, der, static_cast<DWORD>(size));
+    OPENSSL_free(der);
+    return context;
+}
+
+bool openssl_accepts(X509* ca, X509* leaf, const char* host) {
+    X509_STORE* store = X509_STORE_new();
+    X509_STORE_add_cert(store, ca);
+    X509_STORE_CTX* context = X509_STORE_CTX_new();
+    X509_STORE_CTX_init(context, store, leaf, nullptr);
+    X509_STORE_CTX_set_default(context, "ssl_server");
+    X509_VERIFY_PARAM_set1_host(X509_STORE_CTX_get0_param(context), host, 0);
+    const bool ok = X509_verify_cert(context) == 1;
+    X509_STORE_CTX_free(context);
+    X509_STORE_free(store);
+    return ok;
+}
+
+// Uses a private chain engine whose only root is the test CA; the real trust store is not touched.
+bool windows_accepts(X509* ca, X509* leaf) {
+    HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
+    PCCERT_CONTEXT root = to_windows(ca);
+    PCCERT_CONTEXT site = to_windows(leaf);
+    CertAddCertificateContextToStore(store, root, CERT_STORE_ADD_ALWAYS, nullptr);
+    CERT_CHAIN_ENGINE_CONFIG config{};
+    config.cbSize = sizeof(config);
+    config.hExclusiveRoot = store;
+    HCERTCHAINENGINE engine = nullptr;
+    CertCreateCertificateChainEngine(&config, &engine);
+    char server_auth[] = szOID_PKIX_KP_SERVER_AUTH;
+    LPSTR usages[] = {server_auth};
+    CERT_CHAIN_PARA parameters{};
+    parameters.cbSize = sizeof(parameters);
+    parameters.RequestedUsage.dwType = USAGE_MATCH_TYPE_AND;
+    parameters.RequestedUsage.Usage = {1, usages};
+    PCCERT_CHAIN_CONTEXT chain = nullptr;
+    const bool built = engine && CertGetCertificateChain(engine, site, nullptr, store, &parameters, 0, nullptr, &chain);
+    const bool ok = built && chain->TrustStatus.dwErrorStatus == CERT_TRUST_NO_ERROR;
+    if (chain) CertFreeCertificateChain(chain);
+    if (engine) CertFreeCertificateChainEngine(engine);
+    CertFreeCertificateContext(site);
+    CertFreeCertificateContext(root);
+    CertCloseStore(store, 0);
+    return ok;
+}
+
+std::string unseal(const std::string& sealed) {
+    DATA_BLOB in{static_cast<DWORD>(sealed.size()), reinterpret_cast<BYTE*>(const_cast<char*>(sealed.data()))};
+    DATA_BLOB out{};
+    if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return {};
+    std::string plain(reinterpret_cast<const char*>(out.pbData), out.cbData);
+    LocalFree(out.pbData);
+    return plain;
+}
+
+void test_certificates() {
+    std::string error;
+    CertificateManager manager;
+    check(manager.is_available() && manager.is_restricted(), "a new CA is limited to Epic's domains");
+    const std::string bundle = unseal(read_file(g_dir / L"ca_bundle.dat"));
+    X509* ca = parse_certificate(bundle.substr(bundle.find("-----BEGIN CERTIFICATE")));
+    check(ca != nullptr, "the CA can be read back");
+    const struct { const char* host; bool allowed; } cases[] = {
+        {"api.epicgames.dev", true},
+        {"account-public-service-prod.ol.epicgames.com", true},
+        {"google.com", false},
+        {"epicgames.com.example.org", false},
+    };
+    for (const auto& item : cases) {
+        std::string cert_pem, key_pem;
+        check(manager.make_leaf_pem(item.host, cert_pem, key_pem, error), item.host);
+        X509* leaf = parse_certificate(cert_pem);
+        check(openssl_accepts(ca, leaf, item.host) == item.allowed, item.allowed ? "  OpenSSL accepts it" : "  OpenSSL rejects it");
+        check(windows_accepts(ca, leaf) == item.allowed, item.allowed ? "  Windows accepts it" : "  Windows rejects it");
+        X509_free(leaf);
+    }
+    X509_free(ca);
+}
+
+void test_key_storage() {
+    std::string error, thumbprint, plain;
+    const auto sealed_path = g_dir / L"ca_bundle.dat";
+    const auto legacy_path = g_dir / L"ca_bundle.pem";
+    {
+        CertificateManager manager;
+        thumbprint = manager.thumbprint_hex();
+        const std::string raw = read_file(sealed_path);
+        plain = unseal(raw);
+        check(!raw.empty() && raw.find("PRIVATE KEY") == std::string::npos, "the key is not stored as plain text");
+        check(plain.find("PRIVATE KEY") != std::string::npos, "this Windows account can read it");
+        check(!std::filesystem::exists(legacy_path), "no plain-text file is created");
+    }
+    { CertificateManager manager; check(manager.thumbprint_hex() == thumbprint, "the same CA is loaded next time"); }
+
+    // Upgrade from a version that stored the bundle as plain text.
+    std::filesystem::remove(sealed_path);
+    { std::ofstream(legacy_path, std::ios::binary) << plain; }
+    {
+        CertificateManager manager;
+        check(manager.thumbprint_hex() == thumbprint, "an older bundle keeps its CA, so no reinstall is needed");
+        check(std::filesystem::exists(sealed_path) && !std::filesystem::exists(legacy_path), "the plain-text file is replaced");
+    }
+    { CertificateManager manager; check(manager.thumbprint_hex() == thumbprint, "the converted bundle loads"); }
+
+    { std::ofstream(sealed_path, std::ios::binary | std::ios::trunc) << "copied from another PC"; }
+    {
+        CertificateManager manager;
+        check(manager.is_available() && manager.thumbprint_hex() != thumbprint, "an unreadable bundle is replaced by a new CA");
+        thumbprint = manager.thumbprint_hex();
+        check(manager.regenerate(error) && manager.thumbprint_hex() != thumbprint, "regenerate creates a different CA");
+    }
+}
+
+// ---- Windows proxy settings, against a private registry key ----------------
+std::vector<BYTE> read_value(const std::wstring& key, const wchar_t* name) {
+    DWORD bytes = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), name, RRF_RT_ANY, nullptr, nullptr, &bytes) != ERROR_SUCCESS) return {};
+    std::vector<BYTE> data(bytes);
+    RegGetValueW(HKEY_CURRENT_USER, key.c_str(), name, RRF_RT_ANY, nullptr, data.data(), &bytes);
+    data.resize(bytes);
+    return data;
+}
+
+std::vector<std::vector<BYTE>> real_settings() {
+    std::vector<std::vector<BYTE>> values;
+    for (const auto* name : {L"ProxyEnable", L"ProxyServer", L"ProxyOverride", L"AutoConfigURL", L"AutoDetect"}) values.push_back(read_value(kRealKey, name));
+    for (const auto* name : {L"DefaultConnectionSettings", L"SavedLegacySettings"}) values.push_back(read_value(std::wstring(kRealKey) + L"\\Connections", name));
+    return values;
+}
+
+DWORD number(const wchar_t* name) {
+    const auto data = read_value(RLNS_INTERNET_SETTINGS_KEY, name);
+    return data.size() == sizeof(DWORD) ? *reinterpret_cast<const DWORD*>(data.data()) : 0xFFFFFFFF;
+}
+std::wstring text(const wchar_t* name) {
+    const auto data = read_value(RLNS_INTERNET_SETTINGS_KEY, name);
+    return data.empty() ? L"<none>" : std::wstring(reinterpret_cast<const wchar_t*>(data.data()));
+}
+
+void test_settings() {
+    const auto real_before = real_settings();
+    RegDeleteTreeW(HKEY_CURRENT_USER, kTestRoot);
+    HKEY key = nullptr, connections = nullptr;
+    RegCreateKeyExW(HKEY_CURRENT_USER, RLNS_INTERNET_SETTINGS_KEY, 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr);
+    RegCreateKeyExW(key, L"Connections", 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &connections, nullptr);
+    const auto set_text = [&](const wchar_t* name, const std::wstring& value) {
+        RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()), static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
+    };
+    const DWORD off = 0;
+    RegSetValueExW(key, L"ProxyEnable", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&off), sizeof(off));
+    set_text(L"AutoConfigURL", L"http://example.test/own.pac");
+    const BYTE blob[] = {0x46, 0, 0, 0, 7, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+    RegSetValueExW(connections, L"DefaultConnectionSettings", 0, REG_BINARY, blob, sizeof(blob));
+
+    std::string error;
+    WindowsProxySettings settings;
+    check(settings.activate(18081, error) && number(L"ProxyEnable") == 1 && text(L"ProxyServer") == L"127.0.0.1:18081" &&
+          text(L"AutoConfigURL").starts_with(L"http://127.0.0.1:18081/rlnamestudio.pac?"), "the proxy is borrowed");
+    check(settings.has_recovery_snapshot(), "a recovery snapshot exists meanwhile");
+    // Windows rewrites this copy by itself while the proxy is on.
+    const BYTE changed[] = {0x46, 0, 0, 0, 9, 0, 0, 0, 7, 0, 0, 0, 'x', 'y', 'z', 0};
+    RegSetValueExW(connections, L"DefaultConnectionSettings", 0, REG_BINARY, changed, sizeof(changed));
+    check(settings.restore(error) && number(L"ProxyEnable") == 0 && text(L"ProxyServer") == L"<none>" &&
+          text(L"ProxyOverride") == L"<none>" && text(L"AutoConfigURL") == L"http://example.test/own.pac", "every value is put back");
+    const auto copy = read_value(std::wstring(RLNS_INTERNET_SETTINGS_KEY) + L"\\Connections", L"DefaultConnectionSettings");
+    check(copy.size() == sizeof(blob) && std::equal(copy.begin() + 8, copy.end(), blob + 8), "Windows' second copy is put back");
+    check(copy.size() == sizeof(blob) && copy[4] == 10, "its change counter moves forward");
+    check(!settings.has_recovery_snapshot(), "the snapshot is gone afterwards");
+
+    check(settings.activate(18080, error), "borrowed again");
+    set_text(L"ProxyServer", L"vpn:1");
+    check(settings.restore(error) && text(L"ProxyServer") == L"vpn:1" && number(L"ProxyEnable") == 1 &&
+          text(L"AutoConfigURL") == L"http://example.test/own.pac", "another program's new proxy is kept, our rule removed");
+    check(settings.own_proxy() == "vpn:1", "the user's own proxy is recognised");
+
+    check(settings.activate(18080, error), "borrowed once more");
+    set_text(L"AutoConfigURL", L"http://new.test/");
+    check(settings.restore(error) && text(L"ProxyServer") == L"vpn:1" && text(L"AutoConfigURL") == L"http://new.test/",
+          "another program's new rule is kept, our proxy removed");
+
+    RegCloseKey(connections);
+    RegCloseKey(key);
+    RegDeleteTreeW(HKEY_CURRENT_USER, kTestRoot);
+    check(real_settings() == real_before, "the real Windows settings did not change");
+}
+
+// ---- proxy ------------------------------------------------------------------
+struct RunningProxy {
+    CertificateManager certificates;
+    ProxyServer server{certificates};
+    bool started = false;
+    RunningProxy() { std::string error; started = server.start("Test", error); check(started, "the listener starts"); }
+    ~RunningProxy() { server.stop(); }
+};
+
+std::wstring route(unsigned short port, const wchar_t* url) {
+    static int serial = 0;
+    const std::wstring rule = L"http://127.0.0.1:" + std::to_wstring(port) + L"/rlnamestudio.pac?" + std::to_wstring(++serial);
+    HINTERNET session = WinHttpOpen(L"rlns-tests", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0);
+    WINHTTP_AUTOPROXY_OPTIONS options{};
+    options.dwFlags = WINHTTP_AUTOPROXY_CONFIG_URL;
+    options.lpszAutoConfigUrl = rule.c_str();
+    WINHTTP_PROXY_INFO info{};
+    std::wstring result = L"error";
+    if (WinHttpGetProxyForUrl(session, url, &options, &info)) {
+        result = info.dwAccessType == WINHTTP_ACCESS_TYPE_NO_PROXY ? L"DIRECT" : info.lpszProxy;
+        if (info.lpszProxy) GlobalFree(info.lpszProxy);
+        if (info.lpszProxyBypass) GlobalFree(info.lpszProxyBypass);
+    }
+    WinHttpCloseHandle(session);
+    return result;
+}
+
+void send_request(unsigned short port, const std::string& request) {
+    SOCKET client = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(client, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0) {
+        send(client, request.data(), static_cast<int>(request.size()), 0);
+        char reply[512];
+        recv(client, reply, sizeof(reply), 0);
+    }
+    closesocket(client);
+}
+
+template <typename Condition>
+bool wait_for(Condition condition) {
+    for (int i = 0; i < 200; ++i) {
+        if (condition()) return true;
+        Sleep(100);
+    }
+    return condition();
+}
+
+void test_routing() {
+    RunningProxy proxy;
+    const auto port = proxy.server.port();
+    const std::wstring app = L"127.0.0.1:" + std::to_wstring(port);
+    check(route(port, L"https://api.epicgames.dev/x") == app, "Epic's API goes through the app");
+    check(route(port, L"https://account-public-service-prod.ol.epicgames.com/") == app, "Epic's account service goes through the app");
+    check(route(port, L"https://example.com/") == L"DIRECT", "other sites go direct");
+    check(route(port, L"https://store.epicgames.com/") == L"DIRECT", "the Epic store goes direct");
+    check(route(port, L"http://127.0.0.1:3000/") == L"DIRECT", "local apps go direct");
+    proxy.server.set_other_route("corp:3128");
+    check(route(port, L"https://example.com/") == L"corp:3128", "the user's own proxy is kept for other sites");
+    check(proxy.server.diagnostics().recent_activity.empty(), "fetching the rule is not recorded");
+}
+
+void test_privacy() {
+    RunningProxy proxy;
+    const auto port = proxy.server.port();
+    send_request(port, "CONNECT 127.0.0.1:1 HTTP/1.1\r\n\r\n");
+    send_request(port, "GET http://127.0.0.1:1/secret HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n");
+    check(wait_for([&] { return proxy.server.diagnostics().recent_activity.size() >= 2; }), "both connections finished");
+    const auto state = proxy.server.diagnostics();
+    bool hidden = state.last_host.empty() && state.last_error.find("127.0.0.1") == std::string::npos;
+    for (const auto& item : state.recent_activity) hidden = hidden && item.host == "Another app" && item.detail.find("127.0.0.1") == std::string::npos;
+    check(hidden, "sites used by other apps are not shown");
+    check(g_network_log_lines == 0, "sites used by other apps are not logged");
+    check(state.intercepted_connections == 0, "other apps are never decrypted");
+}
+
+// Runs from a copy of this program named RocketLeague.exe.
+void test_game_inspection() {
+    RunningProxy proxy;
+    // The client disconnects before the TLS handshake, so nothing is sent to Epic.
+    send_request(proxy.server.port(), "CONNECT api.epicgames.dev:443 HTTP/1.1\r\n\r\n");
+    check(wait_for([&] { return proxy.server.diagnostics().intercepted_connections == 1; }), "the game's name lookup is inspected");
+}
+}
+
+int main(int argc, char** argv) {
+    const std::string group = argc > 1 ? argv[1] : "";
+    g_dir = std::filesystem::temp_directory_path() / ("rlns-tests-" + group + "-" + std::to_string(GetCurrentProcessId()));
+    std::filesystem::create_directories(g_dir);
+    if (group == "certificates") test_certificates();
+    else if (group == "key-storage") test_key_storage();
+    else if (group == "settings") test_settings();
+    else if (group == "routing") test_routing();
+    else if (group == "privacy") test_privacy();
+    else if (group == "game-inspection") test_game_inspection();
+    else check(false, "usage: rlns_tests certificates|key-storage|settings|routing|privacy|game-inspection");
+    std::error_code ignored;
+    std::filesystem::remove_all(g_dir, ignored); // Created above, unique to this process.
+    std::printf("failures: %d\n", g_failures);
+    return g_failures == 0 ? 0 : 1;
+}
