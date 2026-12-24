@@ -2,7 +2,7 @@
 
 # RL Name Studio — Native C++ Edition
 
-A Windows-native C++/Win32 app for setting a custom Rocket League display name through a local, opt-in HTTPS proxy. It builds a single portable `RLNameStudio.exe`; no Python runtime is needed. The HTML/CSS interface is embedded in the executable and hosted by Microsoft Edge WebView2.
+A Windows-native C++/Win32 app for setting a custom Rocket League display name through a local, opt-in HTTPS proxy, and for fixing stick drift with per-stick deadzones. It builds a single portable `RLNameStudio.exe`; no Python runtime is needed. The HTML/CSS interface is embedded in the executable and hosted by Microsoft Edge WebView2.
 
 > **Unofficial project.** Not affiliated with Psyonix or Epic Games. Changing the name returned by game services may break the rules of Epic Games or Psyonix, and account penalties cannot be ruled out. Use at your own risk, and do not use it to pose as someone else.
 
@@ -13,11 +13,12 @@ A Windows-native C++/Win32 app for setting a custom Rocket League display name t
 - Automatic local proxy on `127.0.0.1:18080` (or the next free port up to `18089`).
 - Only the two Epic endpoints that carry the account `displayName` are inspected, and only for connections from `RocketLeague.exe`. All other traffic is tunnelled or forwarded untouched.
 - Local, app-specific CA with a user-confirmed install into the current user's certificate store; the app can remove its own CA again. The CA is limited to Epic's domains, and its key is encrypted for your Windows account.
-- Windows proxy settings are borrowed only while starting/restarting the game, then restored.
+- Windows proxy settings are borrowed only while starting/restarting the game, then restored, even if the app crashes. An optional switch also stops the app's own proxy right after the name change.
+- Only your own name is changed; friends and other players keep theirs.
 - Saved name configurations, an optional name tag, and a live "last sent to the game" panel.
-- Overlay hotkey, controller input viewer, local logs, and an experiments/status tab.
+- Overlay hotkey, local logs, and an experiments/status tab.
 - **Controllers:** set a separate deadzone for each stick that Rocket League really uses, fix stick drift with one button, see two controllers at the same time, and disconnect or connect them.
-- **Update checks:** on launch, the app compares its built-in version with the latest GitHub Release and shows an update banner with release notes and a download link. The footer also has a manual **Check for updates** button. The app never silently replaces its own executable.
+- **Update checks:** at every start, the app compares its built-in version with the latest GitHub Release, shows the result at the bottom of the window, and shows a banner with release notes and a download link when there is a newer one. The footer also has a manual **Check for updates** button. The app never silently replaces its own executable.
 - Builds as one portable EXE with statically linked OpenSSL.
 
 ## Download
