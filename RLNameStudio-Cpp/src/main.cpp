@@ -26,6 +26,7 @@
 #include <regex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <cstdlib>
 #include <fstream>
@@ -69,6 +70,14 @@ std::atomic<bool> g_restart_restores_proxy{true};
 std::thread g_restart_thread;
 constexpr UINT kRestartCompleteMessage = WM_APP + 1;
 constexpr UINT kUpdateCheckCompleteMessage = WM_APP + 2;
+constexpr UINT kTrayMessage = WM_APP + 3;
+constexpr UINT kShowWindowMessage = WM_APP + 4; // Posted by a second copy of the app.
+constexpr UINT kTrayIconId = 1;
+constexpr UINT kTrayOpenCommand = 1;
+constexpr UINT kTrayQuitCommand = 2;
+UINT g_taskbar_created_message = 0;
+bool g_tray_icon_added = false;
+bool g_quit_requested = false;
 update::ReleaseInfo g_update_info;
 update::ReleaseInfo g_update_pending;
 std::mutex g_update_mutex;
@@ -79,6 +88,13 @@ std::atomic<bool> g_update_startup_check_started{false};
 // the setting back as soon as the game has asked for the name, or when the time limit passes.
 constexpr UINT_PTR kRestartWatchTimer = 4;
 constexpr int kRestartWatchLimitSeconds = 180;
+// While the proxy runs: notices when Rocket League has closed, then stops the proxy.
+constexpr UINT_PTR kGameWatchTimer = 5;
+constexpr UINT kGameWatchIntervalMs = 2000;
+constexpr int kGameGoneTicks = 5; // About 10 s, longer than the hand-over from the launcher to the game.
+bool g_game_seen = false;
+int g_game_gone_ticks = 0;
+bool g_game_start_pending = false; // A start was requested and the name has not arrived yet.
 std::uint64_t g_restart_watch_base = 0;
 ULONGLONG g_restart_watch_started = 0;
 // Captured after the old game has exited, so its last requests cannot end the borrow early.
@@ -497,6 +513,82 @@ void set_status(const std::wstring& message, bool is_error = false) {
     publish_state();
 }
 
+bool add_tray_icon() {
+    NOTIFYICONDATAW icon{};
+    icon.cbSize = sizeof(icon);
+    icon.hWnd = g_window;
+    icon.uID = kTrayIconId;
+    icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    icon.uCallbackMessage = kTrayMessage;
+    icon.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wcscpy_s(icon.szTip, L"RL Name Spoofer");
+    g_tray_icon_added = Shell_NotifyIconW(NIM_ADD, &icon) == TRUE;
+    if (g_tray_icon_added) {
+        icon.uVersion = NOTIFYICON_VERSION_4;
+        Shell_NotifyIconW(NIM_SETVERSION, &icon);
+    }
+    return g_tray_icon_added;
+}
+
+void remove_tray_icon() {
+    if (!g_tray_icon_added) return;
+    NOTIFYICONDATAW icon{};
+    icon.cbSize = sizeof(icon);
+    icon.hWnd = g_window;
+    icon.uID = kTrayIconId;
+    Shell_NotifyIconW(NIM_DELETE, &icon);
+    g_tray_icon_added = false;
+}
+
+void notify_from_tray(const std::wstring& text) {
+    if (!g_tray_icon_added) return;
+    NOTIFYICONDATAW icon{};
+    icon.cbSize = sizeof(icon);
+    icon.hWnd = g_window;
+    icon.uID = kTrayIconId;
+    icon.uFlags = NIF_INFO | NIF_SHOWTIP;
+    icon.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+    wcscpy_s(icon.szInfoTitle, L"RL Name Spoofer");
+    wcsncpy_s(icon.szInfo, text.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &icon);
+}
+
+// Hides the window only when the tray icon exists, so there is always a way back.
+bool hide_to_tray(const std::wstring& text) {
+    if (!g_tray_icon_added && !add_tray_icon()) return false;
+    ShowWindow(g_window, SW_HIDE);
+    notify_from_tray(text);
+    return true;
+}
+
+void show_main_window() {
+    ShowWindow(g_window, IsIconic(g_window) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(g_window);
+    publish_state();
+}
+
+void show_tray_menu() {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, kTrayOpenCommand, L"Open RL Name Spoofer");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kTrayQuitCommand, L"Quit");
+    SetMenuDefaultItem(menu, kTrayOpenCommand, FALSE);
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    SetForegroundWindow(g_window); // Without this the menu stays open when clicking elsewhere.
+    const UINT command = static_cast<UINT>(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                                          cursor.x, cursor.y, 0, g_window, nullptr));
+    PostMessageW(g_window, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    if (command == kTrayOpenCommand) {
+        show_main_window();
+    } else if (command == kTrayQuitCommand) {
+        g_quit_requested = true;
+        PostMessageW(g_window, WM_CLOSE, 0, 0);
+    }
+}
+
 void start_update_check(bool announce) {
     if (g_update_check_running.exchange(true)) {
         if (announce) set_status(L"An update check is already running.");
@@ -719,12 +811,14 @@ bool borrow_windows_proxy(std::string& error) {
 // Returns the Windows setting. The snapshot is kept on failure so it can be retried.
 bool return_windows_proxy(std::string& error) {
     if (g_window) KillTimer(g_window, kRestartWatchTimer);
+    g_game_start_pending = false;
     return g_settings.restore(error);
 }
 
 void watch_game_start(std::uint64_t served_base, ULONGLONG started) {
     g_restart_watch_base = served_base;
     g_restart_watch_started = started;
+    g_game_start_pending = true;
     if (SetTimer(g_window, kRestartWatchTimer, 1000, nullptr) == 0) {
         std::string error;
         return_windows_proxy(error);
@@ -732,27 +826,27 @@ void watch_game_start(std::uint64_t served_base, ULONGLONG started) {
     }
 }
 
-void activate_proxy(const std::string& name) {
-    if (!save_current_name(name, false)) return;
+bool activate_proxy(const std::string& name) {
+    if (!save_current_name(name, false)) return false;
     if (g_settings.has_recovery_snapshot()) {
         set_status(L"A recovery snapshot exists. Restore it before activating again.", true);
         MessageBoxW(g_window, L"A previous proxy recovery snapshot exists. Click Restore & restart, verify the original settings are back, and then activate again.", L"Recovery required", MB_OK | MB_ICONWARNING);
-        return;
+        return false;
     }
-    if (!replace_unrestricted_certificate()) return;
+    if (!replace_unrestricted_certificate()) return false;
     if (!g_certs || !g_certs->is_installed()) {
         int choice = MessageBoxW(g_window,
             L"The RL Name Studio C++ certificate is not installed. The local proxy cannot read the name responses until you explicitly trust its CA.\n\nInstall it in Current User → Trusted Root Certification Authorities now? The certificate is restricted to api.epicgames.dev and epicgames.com, so it cannot vouch for any other website.",
             L"Certificate required", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
         if (choice != IDYES) {
             set_status(L"Activation cancelled: the app-specific certificate is not trusted.", true);
-            return;
+            return false;
         }
         std::string error;
         if (!g_certs->install_for_current_user(error)) {
             MessageBoxW(g_window, app::utf8_to_wide(error).c_str(), L"Certificate installation failed", MB_OK | MB_ICONERROR);
             refresh_ca_status();
-            return;
+            return false;
         }
         refresh_ca_status();
     }
@@ -761,12 +855,18 @@ void activate_proxy(const std::string& name) {
     if (!g_proxy->start(proxy_display_name(), error)) {
         MessageBoxW(g_window, app::utf8_to_wide(error).c_str(), L"Could not start local proxy", MB_OK | MB_ICONERROR);
         set_status(L"Spoofer offline.");
-        return;
+        return false;
     }
     set_status(find_game_pid() != 0
-        ? L"Armed. Click Restart Rocket League to apply your name. Windows settings have not been changed."
-        : L"Armed. Click Launch Rocket League here to start the game with your name. Windows settings have not been changed.");
+        ? L"Armed. Rocket League must be restarted from this app to get your name. Windows settings have not been changed."
+        : L"Armed. Start Rocket League from this app to get your name. Windows settings have not been changed.");
     app::log_line("INFO", "User activated the native C++ proxy.");
+    g_game_seen = false;
+    g_game_gone_ticks = 0;
+    if (SetTimer(g_window, kGameWatchTimer, kGameWatchIntervalMs, nullptr) == 0) {
+        app::log_line("WARN", "Could not watch for Rocket League closing; the proxy must be stopped by hand.");
+    }
+    return true;
 }
 
 void deactivate_proxy() {
@@ -776,11 +876,45 @@ void deactivate_proxy() {
         MessageBoxW(g_window, app::utf8_to_wide(error).c_str(), L"Proxy restore failed", MB_OK | MB_ICONERROR);
         return;
     }
+    KillTimer(g_window, kGameWatchTimer);
     if (g_proxy && g_proxy->is_running()) g_proxy->stop();
     set_status(find_game_pid() != 0
         ? L"Proxy stopped. Restart Rocket League: it keeps looking for the proxy until it restarts."
         : L"Proxy stopped. Windows proxy settings are as they were.");
     app::log_line("INFO", "Proxy deactivated; Windows proxy settings are not in use by this app.");
+}
+
+// The game is using the listener, or is being started with it.
+bool game_needs_proxy() {
+    return g_proxy && g_proxy->is_running() && (g_game_start_pending || find_game_pid() != 0);
+}
+
+// Runs every two seconds while the proxy is on. Stops it once a game that was seen has gone.
+void watch_for_game_exit() {
+    if (g_restart_in_progress.load() || g_game_start_pending) {
+        g_game_gone_ticks = 0;
+        return;
+    }
+    if (!g_proxy || !g_proxy->is_running()) {
+        KillTimer(g_window, kGameWatchTimer);
+        return;
+    }
+    bool running = false;
+    std::string error;
+    if (!detect_game_process(running, error)) return; // Unknown is not the same as closed.
+    if (running) {
+        g_game_seen = true;
+        g_game_gone_ticks = 0;
+        return;
+    }
+    if (!g_game_seen || ++g_game_gone_ticks < kGameGoneTicks) return;
+
+    KillTimer(g_window, kGameWatchTimer); // Before anything that could show a dialog.
+    app::log_line("INFO", "Rocket League closed; stopping the proxy automatically.");
+    deactivate_proxy();
+    if (g_proxy->is_running()) return; // deactivate_proxy() reported the problem.
+    set_status(L"Rocket League closed, so the proxy was stopped. Press Play when you want to go again.");
+    if (!IsWindowVisible(g_window)) notify_from_tray(L"Rocket League closed, so the proxy was stopped.");
 }
 
 void install_certificate() {
@@ -1233,29 +1367,29 @@ DWORD find_game_pid() {
     return pid;
 }
 
-void launch_game() {
+bool launch_game() {
     bool game_running = false;
     std::string error;
     if (!detect_game_process(game_running, error)) {
         set_status(L"Could not check Rocket League process status: " + app::utf8_to_wide(error), true);
-        return;
+        return false;
     }
     if (game_running) {
         set_status(L"Rocket League is already running or starting.");
-        return;
+        return false;
     }
 
     std::vector<GameProcess> no_running_processes;
     std::wstring uri;
     if (!game_launch_uri(no_running_processes, uri, error)) {
         set_status(L"Could not find a supported Rocket League installation: " + app::utf8_to_wide(error), true);
-        return;
+        return false;
     }
     const bool armed = g_proxy && g_proxy->is_running();
     const std::uint64_t served_base = armed ? g_proxy->served_request_count() : 0;
     if (armed && !borrow_windows_proxy(error)) {
         set_status(L"Rocket League was not started: " + app::utf8_to_wide(error), true);
-        return;
+        return false;
     }
     const auto launch_result = reinterpret_cast<INT_PTR>(
         ShellExecuteW(nullptr, L"open", uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
@@ -1267,13 +1401,43 @@ void launch_game() {
         error = "Windows could not open the Rocket League launcher (error " +
             std::to_string(launch_result) + ").";
         set_status(L"Could not launch Rocket League: " + app::utf8_to_wide(error), true);
-        return;
+        return false;
     }
     app::log_line("INFO", "Launched Rocket League through its detected game launcher.");
     set_status(armed
         ? L"Rocket League is starting. The Windows proxy setting is in use only until your name arrives."
         : L"Rocket League launch requested. The launcher is starting the game.");
     if (armed) watch_game_start(served_base, GetTickCount64());
+    return true;
+}
+
+// One click: arm the proxy if needed, then start the game, or restart it when the button said so.
+void play(const std::string& name, bool restart_confirmed) {
+    bool running = false;
+    bool starting = false;
+    std::string error;
+    if (!detect_game_state(running, starting, error)) {
+        set_status(L"Could not check Rocket League process status: " + app::utf8_to_wide(error), true);
+        return;
+    }
+    if (starting || g_game_start_pending) {
+        set_status(L"Rocket League is already starting. Wait for it to reach the main menu.");
+        return;
+    }
+    if (running && !restart_confirmed) {
+        set_status(L"Rocket League is already open. Press the button again to restart it with your name.");
+        return;
+    }
+    const bool was_armed = g_proxy && g_proxy->is_running();
+    if (was_armed ? !save_current_name(name, false) : !activate_proxy(name)) return;
+    if (running) {
+        restart_game_keep_proxy();
+    } else if (!launch_game() && !was_armed) {
+        // Nothing was started, so do not leave the proxy on. The launch error stays visible.
+        KillTimer(g_window, kGameWatchTimer);
+        if (!g_settings.has_recovery_snapshot()) g_proxy->stop();
+        publish_state();
+    }
 }
 
 void save_profile(const std::string& name) {
@@ -1339,7 +1503,7 @@ void handle_web_message(ICoreWebView2WebMessageReceivedEventArgs* args) {
         const std::string name = request.value("name", std::string());
         if (g_restart_in_progress.load() &&
             (type == "activate" || type == "deactivate" || type == "recover" ||
-             type == "restart_game" || type == "launch_game" || type == "install_certificate" || type == "remove_certificate" ||
+             type == "restart_game" || type == "launch_game" || type == "play" || type == "install_certificate" || type == "remove_certificate" ||
              type == "name_tag_changed")) {
             app::log_line("INFO", "Ignored a conflicting UI command while Rocket League restart is in progress.");
             return;
@@ -1498,6 +1662,8 @@ void handle_web_message(ICoreWebView2WebMessageReceivedEventArgs* args) {
             publish_state();
         } else if (type == "name_changed") {
             save_current_name(name, true);
+        } else if (type == "play") {
+            play(name, request.contains("restart") && request["restart"].is_boolean() && request["restart"].get<bool>());
         } else if (type == "launch_game") {
             launch_game();
         } else if (type == "name_tag_changed") {
@@ -1642,6 +1808,11 @@ HRESULT create_webview() {
 }
 
 LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (g_taskbar_created_message != 0 && message == g_taskbar_created_message) {
+        // Explorer restarted and dropped the icon. Never leave a hidden window without one.
+        if (!add_tray_icon() && !g_overlay_enabled && !IsWindowVisible(window)) show_main_window();
+        return 0;
+    }
     switch (message) {
     case WM_CREATE:
         g_window = window;
@@ -1649,6 +1820,27 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         return 0;
     case WM_SIZE:
         resize_webview();
+        return 0;
+    case WM_SHOWWINDOW:
+        // Lets the hidden page idle while playing.
+        if (g_webview_controller) g_webview_controller->put_IsVisible(wparam ? TRUE : FALSE);
+        break;
+    case kTrayMessage:
+        switch (LOWORD(lparam)) {
+        case NIN_SELECT:
+        case NIN_KEYSELECT:
+        case NIN_BALLOONUSERCLICK:
+            show_main_window();
+            break;
+        case WM_CONTEXTMENU:
+            show_tray_menu();
+            break;
+        default:
+            break;
+        }
+        return 0;
+    case kShowWindowMessage:
+        show_main_window();
         return 0;
     case WM_HOTKEY:
         if (wparam == kOverlayHotkeyId && g_overlay_enabled && !g_overlay_hotkey_capture) {
@@ -1740,6 +1932,10 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         return 0;
     }
     case WM_TIMER:
+        if (wparam == kGameWatchTimer) {
+            watch_for_game_exit();
+            return 0;
+        }
         if (wparam == kRestartWatchTimer) {
             const ULONGLONG elapsed_ms = GetTickCount64() - g_restart_watch_started;
             const bool listening = g_proxy && g_proxy->is_running();
@@ -1749,15 +1945,18 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 
             std::string error;
             if (!return_windows_proxy(error)) {
-                set_status(L"Windows proxy settings could not be put back: " + app::utf8_to_wide(error) + L" Use Disarm & restore to retry.", true);
+                set_status(L"Windows proxy settings could not be put back: " + app::utf8_to_wide(error) + L" Press Stop to retry.", true);
                 return 0;
             }
             if (served) {
                 const auto seconds = static_cast<unsigned long long>((elapsed_ms + 500) / 1000);
                 app::log_line("INFO", "Rocket League asked for the name " + std::to_string(seconds) + " s after the start request; Windows proxy returned.");
-                set_status(L"Name applied after " + std::to_wstring(seconds) + L" s, and Windows proxy settings are back to normal. Keep this app open while you play.");
+                set_status(L"Name applied after " + std::to_wstring(seconds) + L" s, and Windows proxy settings are back to normal. The app stays in the tray while you play.");
+                if (!g_overlay_enabled && IsWindowVisible(window)) {
+                    hide_to_tray(L"Your name is applied. The app waits here while you play and stops when the game closes.");
+                }
             } else if (expired) {
-                set_status(L"Rocket League has not asked for your name within 3 minutes, so Windows proxy settings were put back. Check that the game reached the main menu, then try Restart Rocket League.", true);
+                set_status(L"Rocket League has not asked for your name within 3 minutes, so Windows proxy settings were put back. Check that the game reached the main menu, then press Play again.", true);
             } else {
                 publish_state();
             }
@@ -1771,9 +1970,14 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             if (!g_settings.restore(error)) app::log_line("ERROR", "Could not restore Windows proxy settings at sign-out: " + error);
         }
         return 0;
-    case WM_CLOSE:
+    case WM_CLOSE: {
+        // The close button must not cut off a running game; Quit in the tray menu still can.
+        const bool quit = std::exchange(g_quit_requested, false);
+        if (!quit && game_needs_proxy() &&
+            hide_to_tray(L"Still running, because Rocket League needs it. Right-click this icon to quit.")) return 0;
         if (g_restart_in_progress.load()) {
-            set_status(L"Please wait for Restore & restart to finish before closing the app.", true);
+            if (quit) show_main_window();
+            set_status(L"Please wait for the Rocket League restart to finish before closing the app.", true);
             return 0;
         }
         if (g_restart_thread.joinable()) g_restart_thread.join();
@@ -1805,7 +2009,9 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         g_webview_environment.Reset();
         DestroyWindow(window);
         return 0;
+    }
     case WM_DESTROY:
+        remove_tray_icon();
         if (g_overlay_enabled) {
             UnregisterHotKey(window, kOverlayHotkeyId);
             g_overlay_enabled = false;
@@ -1852,7 +2058,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     SetLastError(ERROR_SUCCESS);
     g_single_instance = CreateMutexW(nullptr, TRUE, L"Local\\RLNameStudioCpp_SingleInstance_v2");
     if (!g_single_instance || GetLastError() == ERROR_ALREADY_EXISTS) {
-        MessageBoxW(nullptr, L"RL Name Spoofer is already running.", L"RL Name Spoofer", MB_OK | MB_ICONINFORMATION);
+        // It may be hidden in the tray: bring it forward instead of only saying so.
+        const HWND existing = FindWindowW(kClassName, nullptr);
+        DWORD existing_pid = 0;
+        if (existing) GetWindowThreadProcessId(existing, &existing_pid);
+        if (existing_pid) AllowSetForegroundWindow(existing_pid);
+        if (!existing || !PostMessageW(existing, kShowWindowMessage, 0, 0)) {
+            MessageBoxW(nullptr, L"RL Name Spoofer is already running.", L"RL Name Spoofer", MB_OK | MB_ICONINFORMATION);
+        }
         if (g_single_instance) CloseHandle(g_single_instance);
         return 0;
     }
@@ -1899,6 +2112,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
         MessageBoxW(nullptr, L"Could not create the application window.", L"RL Name Spoofer", MB_OK | MB_ICONERROR);
         return 1;
     }
+    g_taskbar_created_message = RegisterWindowMessageW(L"TaskbarCreated");
+    if (!add_tray_icon()) app::log_line("WARN", "The tray icon could not be added.");
     ShowWindow(g_window, show_command);
     UpdateWindow(g_window);
 
