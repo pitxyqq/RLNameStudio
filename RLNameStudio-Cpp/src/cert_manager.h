@@ -28,7 +28,11 @@ public:
 private:
     bool load_or_create(std::string& error);
     bool create_new(std::string& error);
-    std::filesystem::path bundle_path_;
+    bool parse_bundle(const std::string& pem, std::string& error);
+    bool save_bundle(const std::string& pem, std::string& error) const;
+    void adopt(EVP_PKEY* key, X509* cert);
+    std::filesystem::path bundle_path_;        // Encrypted for this Windows account.
+    std::filesystem::path legacy_bundle_path_; // Plain text, written by versions before 2.3.
     EVP_PKEY* ca_key_ = nullptr;
     X509* ca_cert_ = nullptr;
     std::mutex leaf_cache_mutex_;

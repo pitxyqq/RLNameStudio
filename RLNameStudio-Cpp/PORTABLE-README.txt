@@ -54,9 +54,11 @@ Bluetooth settings.
 Windows proxy settings are changed only while Rocket League is started from
 this app, and put back as soon as the game has your name (3 minutes at most).
 Browsers and most other apps skip the proxy during that time.
-Keep the app open while you play: the game keeps using its local listener.
+Leave the app running while you play: the game keeps using its local listener.
+After your name arrives the app moves to the tray, and it stops its proxy by
+itself about 10 seconds after the game closes. Right-click the icon to quit.
 
-Closing the app automatically stops its proxy and restores the previous proxy
+Quitting the app automatically stops its proxy and restores the previous proxy
 settings. If Windows forcibly terminates the app, it attempts to restore from
 its saved recovery snapshot the next time it starts.
 

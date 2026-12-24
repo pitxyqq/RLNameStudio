@@ -13,9 +13,10 @@
 #include <vector>
 #include <sstream>
 #include <iomanip>
-#include <cstdio>
 #include <openssl/bn.h>
 #include <algorithm>
+#include <fstream>
+#include <iterator>
 
 #pragma comment(lib, "crypt32.lib")
 
@@ -66,12 +67,31 @@ PkeyPtr generate_rsa_key() {
 }
 
 
-BIO* bio_open_path(const std::filesystem::path& path, const wchar_t* mode) {
-    FILE* file = nullptr;
-    if (_wfopen_s(&file, path.c_str(), mode) != 0 || !file) return nullptr;
-    BIO* bio = BIO_new_fp(file, BIO_CLOSE);
-    if (!bio) fclose(file);
-    return bio;
+// Ties the CA bundle to this Windows account, so a copied file cannot be used elsewhere.
+bool protect_bytes(const std::string& plain, std::string& sealed) {
+    DATA_BLOB in{static_cast<DWORD>(plain.size()), reinterpret_cast<BYTE*>(const_cast<char*>(plain.data()))};
+    DATA_BLOB out{};
+    if (!CryptProtectData(&in, L"RL Name Studio CA", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return false;
+    sealed.assign(reinterpret_cast<const char*>(out.pbData), out.cbData);
+    LocalFree(out.pbData);
+    return true;
+}
+
+bool unprotect_bytes(const std::string& sealed, std::string& plain) {
+    DATA_BLOB in{static_cast<DWORD>(sealed.size()), reinterpret_cast<BYTE*>(const_cast<char*>(sealed.data()))};
+    DATA_BLOB out{};
+    if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return false;
+    plain.assign(reinterpret_cast<const char*>(out.pbData), out.cbData);
+    SecureZeroMemory(out.pbData, out.cbData);
+    LocalFree(out.pbData);
+    return true;
+}
+
+bool read_file(const std::filesystem::path& path, std::string& data) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return !in.bad();
 }
 
 bool same_thumbprint(PCCERT_CONTEXT context, const std::vector<unsigned char>& wanted) {
@@ -91,7 +111,8 @@ bool calculate_sha1(X509* cert, std::vector<unsigned char>& digest) {
 }
 }
 
-CertificateManager::CertificateManager() : bundle_path_(app::app_dir() / L"ca_bundle.pem") {
+CertificateManager::CertificateManager() : bundle_path_(app::app_dir() / L"ca_bundle.dat"),
+      legacy_bundle_path_(app::app_dir() / L"ca_bundle.pem") {
     std::string error;
     if (!load_or_create(error)) app::log_line("ERROR", "Certificate initialization failed: " + error);
 }
@@ -101,17 +122,88 @@ CertificateManager::~CertificateManager() {
 }
 
 bool CertificateManager::load_or_create(std::string& error) {
-    if (std::filesystem::exists(bundle_path_)) {
-        BioPtr bio(bio_open_path(bundle_path_, L"rb"));
-        if (!bio) { error = "Cannot open the CA bundle: " + openssl_error(); return false; }
-        ca_key_ = PEM_read_bio_PrivateKey(bio.get(), nullptr, nullptr, nullptr);
-        if (!ca_key_) { error = "The CA private key could not be loaded: " + openssl_error(); return false; }
-        ca_cert_ = PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr);
-        if (!ca_cert_) { error = "The CA certificate could not be loaded: " + openssl_error(); return false; }
-        if (X509_check_private_key(ca_cert_, ca_key_) != 1) { error = "The CA certificate and private key do not match."; return false; }
+    std::error_code ec;
+    if (std::filesystem::exists(bundle_path_, ec)) {
+        std::string sealed, pem;
+        if (!read_file(bundle_path_, sealed)) { error = "Cannot read the CA bundle."; return false; }
+        if (unprotect_bytes(sealed, pem)) {
+            const bool ok = parse_bundle(pem, error);
+            SecureZeroMemory(pem.data(), pem.size());
+            return ok;
+        }
+        // Copied from another account or PC, or Windows lost the key. It can never be read again.
+        auto unreadable = bundle_path_;
+        unreadable += L".unreadable";
+        if (!MoveFileExW(bundle_path_.c_str(), unreadable.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            error = "The CA bundle belongs to another Windows account and could not be set aside.";
+            return false;
+        }
+        app::log_line("WARN", "The CA bundle could not be decrypted by this Windows account; creating a new one.");
+        return create_new(error);
+    }
+    if (std::filesystem::exists(legacy_bundle_path_, ec)) {
+        // Earlier versions kept the private key as plain text. Seal it, then remove that file
+        // only after the sealed copy has been read back.
+        std::string pem, sealed, check;
+        if (!read_file(legacy_bundle_path_, pem)) { error = "Cannot read the CA bundle."; return false; }
+        if (!parse_bundle(pem, error)) return false;
+        std::string save_error;
+        if (save_bundle(pem, save_error) && read_file(bundle_path_, sealed) && unprotect_bytes(sealed, check) && check == pem) {
+            if (DeleteFileW(legacy_bundle_path_.c_str())) app::log_line("INFO", "Encrypted the local CA key for this Windows account.");
+            else app::log_line("WARN", "The CA key was encrypted, but the old plain-text file could not be deleted.");
+        } else {
+            DeleteFileW(bundle_path_.c_str());
+            app::log_line("WARN", "The CA key could not be encrypted, so the existing file is still used. " + save_error);
+        }
+        SecureZeroMemory(pem.data(), pem.size());
+        SecureZeroMemory(check.data(), check.size());
         return true;
     }
     return create_new(error);
+}
+
+bool CertificateManager::parse_bundle(const std::string& pem, std::string& error) {
+    BioPtr bio(BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size())));
+    if (!bio) { error = "Cannot open the CA bundle: " + openssl_error(); return false; }
+    PkeyPtr key(PEM_read_bio_PrivateKey(bio.get(), nullptr, nullptr, nullptr));
+    if (!key) { error = "The CA private key could not be loaded: " + openssl_error(); return false; }
+    X509Ptr cert(PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr));
+    if (!cert) { error = "The CA certificate could not be loaded: " + openssl_error(); return false; }
+    if (X509_check_private_key(cert.get(), key.get()) != 1) { error = "The CA certificate and private key do not match."; return false; }
+    adopt(key.release(), cert.release());
+    return true;
+}
+
+bool CertificateManager::save_bundle(const std::string& pem, std::string& error) const {
+    std::string sealed;
+    if (!protect_bytes(pem, sealed)) {
+        error = "Windows could not encrypt the CA bundle (error " + std::to_string(GetLastError()) + ").";
+        return false;
+    }
+    auto temp = bundle_path_;
+    temp += L".tmp";
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (!out.write(sealed.data(), static_cast<std::streamsize>(sealed.size())) || !out.flush()) {
+            error = "Could not write the CA bundle.";
+            return false;
+        }
+    }
+    if (!MoveFileExW(temp.c_str(), bundle_path_.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        error = "Could not save the CA bundle (error " + std::to_string(GetLastError()) + ").";
+        DeleteFileW(temp.c_str());
+        return false;
+    }
+    return true;
+}
+
+void CertificateManager::adopt(EVP_PKEY* key, X509* cert) {
+    if (ca_key_) EVP_PKEY_free(ca_key_);
+    if (ca_cert_) X509_free(ca_cert_);
+    ca_key_ = key;
+    ca_cert_ = cert;
+    std::lock_guard cache_guard(leaf_cache_mutex_);
+    leaf_cache_.clear(); // Signed by the previous CA.
 }
 
 bool CertificateManager::is_restricted() const {
@@ -150,20 +242,20 @@ bool CertificateManager::create_new(std::string& error) {
         !add_extension(cert.get(), cert.get(), NID_subject_key_identifier, "hash", error)) return false;
     if (X509_sign(cert.get(), key.get(), EVP_sha256()) <= 0) { error = "Could not sign the CA certificate: " + openssl_error(); return false; }
 
-    BioPtr out(bio_open_path(bundle_path_, L"wb"));
+    BioPtr out(BIO_new(BIO_s_mem()));
     if (!out || PEM_write_bio_PrivateKey(out.get(), key.get(), nullptr, nullptr, 0, nullptr, nullptr) != 1 ||
         PEM_write_bio_X509(out.get(), cert.get()) != 1) {
-        error = "Could not save the new CA bundle: " + openssl_error();
+        error = "Could not serialize the new CA bundle: " + openssl_error();
         return false;
     }
-    if (ca_key_) EVP_PKEY_free(ca_key_);
-    if (ca_cert_) X509_free(ca_cert_);
-    ca_key_ = key.release();
-    ca_cert_ = cert.release();
-    {
-        std::lock_guard cache_guard(leaf_cache_mutex_);
-        leaf_cache_.clear(); // Signed by the previous CA.
-    }
+    char* data = nullptr;
+    const long size = BIO_get_mem_data(out.get(), &data);
+    std::string pem(data, static_cast<std::size_t>(size));
+    SecureZeroMemory(data, static_cast<std::size_t>(size));
+    const bool saved = save_bundle(pem, error);
+    SecureZeroMemory(pem.data(), pem.size());
+    if (!saved) return false;
+    adopt(key.release(), cert.release());
     app::log_line("INFO", "Created the app-specific local CA. It has not been installed in Windows trust.");
     return true;
 }

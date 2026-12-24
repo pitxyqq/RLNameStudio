@@ -2,14 +2,15 @@
 
 A Windows-native C++/Win32 app for setting a custom Rocket League display name through a local, opt-in HTTPS proxy. It builds a single portable `RLNameStudio.exe`; no Python runtime is needed. The HTML/CSS interface is embedded in the executable and hosted by Microsoft Edge WebView2.
 
-> **Unofficial project.** Not affiliated with Psyonix or Epic Games. Changing the name returned by game services may conflict with the game's terms of service. Use at your own risk.
+> **Unofficial project.** Not affiliated with Psyonix or Epic Games. Changing the name returned by game services may break the rules of Epic Games or Psyonix, and account penalties cannot be ruled out. Use at your own risk, and do not use it to pose as someone else.
 
 ## Features
 
+- **One click:** **Play with this name** turns the proxy on and starts the game. The app then waits in the tray and stops by itself when Rocket League closes.
 - Embedded WebView2 interface — no separate UI files are needed at runtime.
 - Automatic local proxy on `127.0.0.1:18080` (or the next free port up to `18089`).
 - Only the two Epic endpoints that carry the account `displayName` are inspected, and only for connections from `RocketLeague.exe`. All other traffic is tunnelled or forwarded untouched.
-- Local, app-specific CA with a user-confirmed install into the current user's certificate store; the app can remove its own CA again.
+- Local, app-specific CA with a user-confirmed install into the current user's certificate store; the app can remove its own CA again. The CA is limited to Epic's domains, and its key is encrypted for your Windows account.
 - Windows proxy settings are borrowed only while starting/restarting the game, then restored.
 - Saved name configurations, an optional name tag, and a live "last sent to the game" panel.
 - Overlay hotkey, controller input viewer, local logs, and an experiments/status tab.
@@ -19,6 +20,14 @@ A Windows-native C++/Win32 app for setting a custom Rocket League display name t
 ## Download
 
 Prebuilt portable builds are available on the [Releases](https://github.com/pitxyqq/RLNameStudio/releases/latest) page. Extract the ZIP and run `RLNameStudio.exe`. If WebView2 is missing, the app offers to install it for the current user.
+
+From v2.3.0, each release includes a `.sha256` file. To check a download in PowerShell, compare its contents with:
+
+```powershell
+Get-FileHash RLNameStudio-Portable.zip
+```
+
+The executable is not code-signed, so Windows may show an "unknown publisher" warning.
 
 ## Build from source
 
@@ -52,6 +61,7 @@ See [RLNameStudio-Cpp/README.md](RLNameStudio-Cpp/README.md) for detailed usage,
 build.bat                  Root build wrapper
 RLNameStudio-Cpp\          Application source, CMake project, and docs
   src\                     C++ sources and embedded ui.html
+  tests\                   Tests, run by GitHub Actions
   CMakeLists.txt
   build.bat                Project-level build script
   package.ps1              Portable ZIP packaging
