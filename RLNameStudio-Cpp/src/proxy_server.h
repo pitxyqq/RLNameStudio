@@ -20,7 +20,11 @@
 // The listener prefers kDefaultProxyPort and walks up to kProxyPortAttempts ports when
 // another program already owns it. ProxyServer::port() reports the one actually bound;
 // WindowsProxySettings writes exactly that value.
-inline constexpr unsigned short kDefaultProxyPort = 18080;
+// The tests use other ports, because programs that remember 18080 would connect to them.
+#ifndef RLNS_DEFAULT_PROXY_PORT
+#define RLNS_DEFAULT_PROXY_PORT 18080
+#endif
+inline constexpr unsigned short kDefaultProxyPort = RLNS_DEFAULT_PROXY_PORT;
 inline constexpr unsigned short kProxyPortAttempts = 10;
 inline constexpr const char* kProxyHost = "127.0.0.1";
 // Routing rule (PAC) served by the listener: only the inspected Epic hosts use the proxy.

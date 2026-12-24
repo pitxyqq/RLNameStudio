@@ -1,4 +1,4 @@
-# RL Name Studio — Native C++ Edition (v2.3.0)
+# RL Name Studio — Native C++ Edition (v2.3.1)
 
 This is a Windows-native C++/Win32 rewrite of the RL Name Studio custom source project. It builds a GUI executable named `RLNameStudio.exe`; it does not need Python at runtime. Its embedded HTML/CSS interface is hosted by Microsoft Edge WebView2. OpenSSL and nlohmann/json support TLS and JSON response parsing.
 
@@ -19,6 +19,7 @@ This is a Windows-native C++/Win32 rewrite of the RL Name Studio custom source p
 - Only two endpoints are inspected: `api.epicgames.dev` and `account-public-service-*.epicgames.com` (the hosts that returned the account `displayName` in captured logs), and only when the connection comes from `RocketLeague.exe` (identified by its loopback TCP connection). The Epic Games Launcher and any other app reaching those hosts get a plain tunnel, logged as **Epic passthrough**. Friends, presence, party, store, telemetry and voice hosts are never inspected. Upstream TLS is verified. The proxy changes a root `displayName` property, or the entry of a one-element array; multi-entry arrays (batch lookups of friends or party members) are never touched.
 - For other HTTPS CONNECT destinations, opens a byte-for-byte TCP tunnel without terminating their TLS; tunnels idle for 10 minutes are closed. Ordinary HTTP proxy requests are forwarded one request per connection with bodies streamed.
 - **Windows proxy settings are borrowed, not kept.** Activating only starts the local listener. The per-user Windows proxy is set when you click **Launch** or **Restart Rocket League** and put back as soon as the game has asked for your name, or after 3 minutes. Rocket League reads the setting once at startup and keeps using the listener, so keep the app open while you play. A game started outside the app does not use the proxy.
+- If Epic Games Launcher (or Steam) is closed when you press Play, the app opens it first and waits until it is online. A launcher that starts while the proxy is borrowed would keep using it after the app stops, and lose its connection to some Epic services until you restart it.
 - If another program changes the Windows proxy while it is borrowed, the app leaves that newer setting alone instead of overwriting it. The setting is also put back when you sign out or shut down.
 - Loopback, link-local and private LAN addresses (`localhost`, `127.*`, `10.*`, `172.16-31.*`, `192.168.*`, `169.254.*`) bypass the proxy entirely.
 - Only JSON responses up to 8 MiB from inspected connections are buffered for the display-name check; every other response is streamed through without being held in memory.

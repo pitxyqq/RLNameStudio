@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- A name tag that is also a rocket. Used from 48 px up; icon-small.svg covers the tray sizes. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#14123f"/><stop offset=".5" stop-color="#3f3bd6"/><stop offset="1" stop-color="#5fd9e6"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".27" cy=".73" r=".42">
+      <stop offset="0" stop-color="#ff8a3c" stop-opacity=".75"/><stop offset="1" stop-color="#ff5fa2" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="body" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff"/><stop offset=".55" stop-color="#f4f6ff"/><stop offset="1" stop-color="#c3cbf5"/>
+    </linearGradient>
+    <linearGradient id="fin" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff7eb3"/><stop offset="1" stop-color="#e0347f"/>
+    </linearGradient>
+    <linearGradient id="flame" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd84d"/><stop offset=".5" stop-color="#ff8a2b"/><stop offset="1" stop-color="#ff3d6e"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".28"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="16" y="16" width="480" height="480" rx="112"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="512" height="512" fill="url(#bg)"/>
+    <rect width="512" height="512" fill="url(#glow)"/>
+    <g fill="#fff">
+      <circle cx="112" cy="128" r="7" opacity=".9"/><circle cx="186" cy="82" r="4.5" opacity=".7"/>
+      <circle cx="78" cy="226" r="4.5" opacity=".6"/><circle cx="420" cy="330" r="6" opacity=".85"/>
+      <circle cx="368" cy="424" r="4.5" opacity=".65"/><circle cx="446" cy="250" r="4" opacity=".6"/>
+    </g>
+    <g transform="rotate(45 256 256) translate(0 -14)">
+      <g stroke="#fff" stroke-width="11" stroke-linecap="round" opacity=".38">
+        <path d="M134 424v62M378 424v62"/>
+      </g>
+      <path d="M194 372C180 432 214 470 256 540C298 470 332 432 318 372Z" fill="url(#flame)"/>
+      <path d="M224 372C216 410 236 436 256 474C276 436 296 410 288 372Z" fill="#fff3b8"/>
+      <path d="M172 252L112 330Q104 341 104 354V396Q104 408 115 402L176 368Z" fill="url(#fin)"/>
+      <path d="M340 252L400 330Q408 341 408 354V396Q408 408 397 402L336 368Z" fill="url(#fin)"/>
+      <path d="M236 48Q256 28 276 48L336 118Q346 130 346 146V352Q346 378 320 378H192Q166 378 166 352V146Q166 130 176 118Z" fill="url(#body)"/>
+      <circle cx="256" cy="140" r="40" fill="#2a2799"/><circle cx="256" cy="140" r="27" fill="#5fe0ea"/>
+      <path d="M238 136A20 20 0 0 1 256 122" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
+      <rect x="196" y="222" width="120" height="32" rx="16" fill="#3f3bd6"/>
+      <rect x="196" y="274" width="120" height="20" rx="10" fill="#9aa5ee"/>
+      <rect x="196" y="312" width="74" height="20" rx="10" fill="#9aa5ee"/>
+    </g>
+    <rect width="512" height="512" fill="url(#shine)"/>
+  </g>
+  <rect x="20" y="20" width="472" height="472" rx="108" fill="none" stroke="#fff" stroke-opacity=".22" stroke-width="8"/>
+</svg>

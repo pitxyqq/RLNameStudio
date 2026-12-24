@@ -3,6 +3,7 @@
 #include "app_util.h"
 #include "cert_manager.h"
 #include "proxy_server.h"
+#include "store_launcher.h"
 #include "win_proxy_settings.h"
 
 #include <windows.h>
@@ -12,6 +13,7 @@
 #include <openssl/x509v3.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -223,8 +225,10 @@ void test_settings() {
 
     std::string error;
     WindowsProxySettings settings;
-    check(settings.activate(18081, error) && number(L"ProxyEnable") == 1 && text(L"ProxyServer") == L"127.0.0.1:18081" &&
-          text(L"AutoConfigURL").starts_with(L"http://127.0.0.1:18081/rlnamestudio.pac?"), "the proxy is borrowed");
+    const unsigned short port = kDefaultProxyPort + 1;
+    const std::wstring address = L"127.0.0.1:" + std::to_wstring(port);
+    check(settings.activate(port, error) && number(L"ProxyEnable") == 1 && text(L"ProxyServer") == address &&
+          text(L"AutoConfigURL").starts_with(L"http://" + address + L"/rlnamestudio.pac?"), "the proxy is borrowed");
     check(settings.has_recovery_snapshot(), "a recovery snapshot exists meanwhile");
     // Windows rewrites this copy by itself while the proxy is on.
     const BYTE changed[] = {0x46, 0, 0, 0, 9, 0, 0, 0, 7, 0, 0, 0, 'x', 'y', 'z', 0};
@@ -236,13 +240,13 @@ void test_settings() {
     check(copy.size() == sizeof(blob) && copy[4] == 10, "its change counter moves forward");
     check(!settings.has_recovery_snapshot(), "the snapshot is gone afterwards");
 
-    check(settings.activate(18080, error), "borrowed again");
+    check(settings.activate(kDefaultProxyPort, error), "borrowed again");
     set_text(L"ProxyServer", L"vpn:1");
     check(settings.restore(error) && text(L"ProxyServer") == L"vpn:1" && number(L"ProxyEnable") == 1 &&
           text(L"AutoConfigURL") == L"http://example.test/own.pac", "another program's new proxy is kept, our rule removed");
     check(settings.own_proxy() == "vpn:1", "the user's own proxy is recognised");
 
-    check(settings.activate(18080, error), "borrowed once more");
+    check(settings.activate(kDefaultProxyPort, error), "borrowed once more");
     set_text(L"AutoConfigURL", L"http://new.test/");
     check(settings.restore(error) && text(L"ProxyServer") == L"vpn:1" && text(L"AutoConfigURL") == L"http://new.test/",
           "another program's new rule is kept, our proxy removed");
@@ -327,8 +331,70 @@ void test_privacy() {
     bool hidden = state.last_host.empty() && state.last_error.find("127.0.0.1") == std::string::npos;
     for (const auto& item : state.recent_activity) hidden = hidden && item.host == "Another app" && item.detail.find("127.0.0.1") == std::string::npos;
     check(hidden, "sites used by other apps are not shown");
+    if (!hidden) {
+        std::printf("  last host: '%s', last error: '%s'\n", state.last_host.c_str(), state.last_error.c_str());
+        for (const auto& item : state.recent_activity) std::printf("  shown: %s | %s | %s\n", item.host.c_str(), item.route.c_str(), item.detail.c_str());
+    }
     check(g_network_log_lines == 0, "sites used by other apps are not logged");
     check(state.intercepted_connections == 0, "other apps are never decrypted");
+}
+
+// A copy of this program plays the launcher: it starts slowly, connects, and closes after a while.
+int play_launcher(const std::string& port_text) {
+    Sleep(1500);
+    WSADATA data{};
+    WSAStartup(MAKEWORD(2, 2), &data);
+    if (const int port = std::atoi(port_text.c_str()); port != 0) {
+        SOCKET client = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(static_cast<unsigned short>(port));
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        connect(client, reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+        Sleep(5000);
+    }
+    return 0;
+}
+
+void test_launcher() {
+    WSADATA data{};
+    WSAStartup(MAKEWORD(2, 2), &data);
+    SOCKET server = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int length = sizeof(address);
+    bind(server, reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+    listen(server, 4);
+    getsockname(server, reinterpret_cast<sockaddr*>(&address), &length);
+
+    wchar_t self[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    store_launcher::Launcher launcher;
+    launcher.process_name = L"RLNSTestLauncher.exe";
+    launcher.executable = (std::filesystem::path(self).parent_path() / L"as-game" / launcher.process_name).wstring();
+    launcher.arguments = L"play-launcher " + std::to_wstring(ntohs(address.sin_port));
+    store_launcher::WaitOptions options;
+    options.timeout_ms = 10000;
+    options.settle_ms = 1000;
+    options.allow_loopback = true;
+    std::string error;
+
+    check(!store_launcher::is_running(launcher), "a closed launcher is seen as closed");
+    const ULONGLONG started = GetTickCount64();
+    check(store_launcher::open_and_wait(launcher, options, error), "it is opened and becomes ready");
+    check(GetTickCount64() - started >= 2500, "the wait lasts until it is online and settled");
+    check(store_launcher::is_running(launcher), "it is still open when the game may start");
+    check(wait_for([&] { return !store_launcher::is_running(launcher); }), "the stand-in closes");
+
+    launcher.arguments = L"play-launcher 0"; // Closes without ever connecting.
+    options.timeout_ms = 3000;
+    check(!store_launcher::open_and_wait(launcher, options, error) && !error.empty(), "a launcher that closes again is reported");
+    launcher.executable.clear();
+    check(!store_launcher::open_and_wait(launcher, options, error) && !error.empty(), "a missing launcher is reported");
+    check(store_launcher::for_uri(L"steam://rungameid/252950").process_name == L"steam.exe", "Steam addresses use Steam");
+    check(store_launcher::for_uri(L"com.epicgames.launcher://apps/x").process_name == L"EpicGamesLauncher.exe", "Epic addresses use Epic");
+    closesocket(server);
 }
 
 // Runs from a copy of this program named RocketLeague.exe.
@@ -342,6 +408,7 @@ void test_game_inspection() {
 
 int main(int argc, char** argv) {
     const std::string group = argc > 1 ? argv[1] : "";
+    if (group == "play-launcher") return play_launcher(argc > 2 ? argv[2] : "0");
     g_dir = std::filesystem::temp_directory_path() / ("rlns-tests-" + group + "-" + std::to_string(GetCurrentProcessId()));
     std::filesystem::create_directories(g_dir);
     if (group == "certificates") test_certificates();
@@ -349,8 +416,9 @@ int main(int argc, char** argv) {
     else if (group == "settings") test_settings();
     else if (group == "routing") test_routing();
     else if (group == "privacy") test_privacy();
+    else if (group == "launcher") test_launcher();
     else if (group == "game-inspection") test_game_inspection();
-    else check(false, "usage: rlns_tests certificates|key-storage|settings|routing|privacy|game-inspection");
+    else check(false, "usage: rlns_tests certificates|key-storage|settings|routing|privacy|launcher|game-inspection");
     std::error_code ignored;
     std::filesystem::remove_all(g_dir, ignored); // Created above, unique to this process.
     std::printf("failures: %d\n", g_failures);

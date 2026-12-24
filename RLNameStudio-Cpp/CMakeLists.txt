@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 cmake_policy(SET CMP0091 NEW)
-project(RLNameStudioCpp VERSION 2.3.0 LANGUAGES CXX)
+project(RLNameStudioCpp VERSION 2.3.1 LANGUAGES CXX)
 
 if(NOT WIN32)
   message(FATAL_ERROR "RL Name Studio C++ is a Windows-only application. Build it on Windows with Visual Studio 2022/2026 and vcpkg.")
@@ -16,6 +16,7 @@ find_package(nlohmann_json CONFIG REQUIRED)
 find_package(unofficial-webview2 CONFIG REQUIRED)
 
 file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/src/ui.html" APP_UI_HTML_PATH)
+file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/assets/app.ico" APP_ICON_PATH)
 set(APP_WEBVIEW_INSTALLER_PATH "${CMAKE_CURRENT_BINARY_DIR}/WebView2Setup.exe")
 if(NOT EXISTS "${APP_WEBVIEW_INSTALLER_PATH}")
   message(FATAL_ERROR "Embedded WebView2 installer is missing. Run build.bat to download and verify it.")
@@ -30,6 +31,7 @@ add_custom_command(
   COMMAND "${CMAKE_COMMAND}" -E touch "${APP_EMBEDDED_RESOURCE_STAMP}"
   DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui.html"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/app.ico"
     "${APP_WEBVIEW_INSTALLER_PATH}"
   VERBATIM
 )
@@ -43,6 +45,7 @@ add_executable(RLNameStudio WIN32
   src/win_proxy_settings.cpp
   src/proxy_server.cpp
   src/net_blip.cpp
+  src/store_launcher.cpp
   src/update_checker.cpp
 )
 

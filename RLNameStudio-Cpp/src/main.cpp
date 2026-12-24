@@ -2,6 +2,7 @@
 #include "cert_manager.h"
 #include "proxy_server.h"
 #include "resource.h"
+#include "store_launcher.h"
 #include "win_proxy_settings.h"
 #include "net_blip.h"
 #include "update_checker.h"
@@ -100,6 +101,7 @@ ULONGLONG g_restart_watch_started = 0;
 // Captured after the old game has exited, so its last requests cannot end the borrow early.
 std::atomic<std::uint64_t> g_restart_served_base{0};
 ULONGLONG g_restart_clicked_at = 0;
+bool g_stop_proxy_if_start_fails = false; // Play turned the proxy on for this start.
 constexpr DWORD kGracefulCloseTimeoutMs = 20000;
 bool detect_game_process(bool& running, std::string& error);
 DWORD find_game_pid();
@@ -513,6 +515,21 @@ void set_status(const std::wstring& message, bool is_error = false) {
     publish_state();
 }
 
+// Shared icons: Windows keeps one copy per size and frees it with the process.
+HICON app_icon(int width_metric, int height_metric) {
+    // The app itself is not DPI-aware, so ask for the size the taskbar really uses. Otherwise
+    // Windows stretches the 100% icon on scaled displays.
+    const auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
+    const UINT dpi = GetDpiForSystem();
+    const int width = GetSystemMetricsForDpi(width_metric, dpi);
+    const int height = GetSystemMetricsForDpi(height_metric, dpi);
+    if (previous) SetThreadDpiAwarenessContext(previous);
+    const auto icon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, width, height, LR_SHARED));
+    return icon ? icon : LoadIconW(nullptr, IDI_APPLICATION);
+}
+HICON large_app_icon() { return app_icon(SM_CXICON, SM_CYICON); }
+HICON small_app_icon() { return app_icon(SM_CXSMICON, SM_CYSMICON); }
+
 bool add_tray_icon() {
     NOTIFYICONDATAW icon{};
     icon.cbSize = sizeof(icon);
@@ -520,7 +537,7 @@ bool add_tray_icon() {
     icon.uID = kTrayIconId;
     icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     icon.uCallbackMessage = kTrayMessage;
-    icon.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    icon.hIcon = small_app_icon();
     wcscpy_s(icon.szTip, L"RL Name Spoofer");
     g_tray_icon_added = Shell_NotifyIconW(NIM_ADD, &icon) == TRUE;
     if (g_tray_icon_added) {
@@ -547,7 +564,8 @@ void notify_from_tray(const std::wstring& text) {
     icon.hWnd = g_window;
     icon.uID = kTrayIconId;
     icon.uFlags = NIF_INFO | NIF_SHOWTIP;
-    icon.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+    icon.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+    icon.hBalloonIcon = large_app_icon();
     wcscpy_s(icon.szInfoTitle, L"RL Name Spoofer");
     wcsncpy_s(icon.szInfo, text.c_str(), _TRUNCATE);
     Shell_NotifyIconW(NIM_MODIFY, &icon);
@@ -1274,9 +1292,14 @@ RestartResult perform_game_restart(bool restore_proxy) {
     }
 
     if (!restore_proxy) {
+        const auto launcher = store_launcher::for_uri(uri);
+        if (!store_launcher::is_running(launcher) && !store_launcher::open_and_wait(launcher, {}, error)) {
+            return {L"Rocket League was not started: " + app::utf8_to_wide(error), app::utf8_to_wide(error)};
+        }
         g_restart_served_base = g_proxy->served_request_count();
+        g_restart_clicked_at = GetTickCount64(); // The time limit covers the game, not the launcher.
         if (!borrow_windows_proxy(error)) {
-            return {L"Rocket League was closed but not restarted: the Windows proxy setting could not be applied.", app::utf8_to_wide(error)};
+            return {L"Rocket League was not started: the Windows proxy setting could not be applied.", app::utf8_to_wide(error)};
         }
     }
     const auto launch_result = reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
@@ -1288,7 +1311,7 @@ RestartResult perform_game_restart(bool restore_proxy) {
         error = "Windows could not open the Rocket League launcher (error " + std::to_string(launch_result) + ").";
         return {restore_proxy
                     ? L"Proxy settings were restored, but Rocket League could not be launched."
-                    : L"The proxy remains active, but Rocket League could not be launched.",
+                    : L"Rocket League could not be launched.",
                 app::utf8_to_wide(error)};
     }
     app::log_line("INFO", restore_proxy
@@ -1296,7 +1319,7 @@ RestartResult perform_game_restart(bool restore_proxy) {
         : "Restarted Rocket League while keeping the proxy active.");
     return {restore_proxy
                 ? L"Proxy settings restored. Rocket League is restarting."
-                : L"Rocket League is restarting. The Windows proxy setting is in use only until your name arrives.",
+                : L"Rocket League is starting. The Windows proxy setting is in use only until your name arrives.",
             {}};
 }
 
@@ -1386,6 +1409,13 @@ bool launch_game() {
         return false;
     }
     const bool armed = g_proxy && g_proxy->is_running();
+    if (armed && !store_launcher::is_running(store_launcher::for_uri(uri))) {
+        // Opening the launcher takes a while, so the background task does this start.
+        start_game_restart(false);
+        if (!g_restart_in_progress.load()) return false;
+        set_status(L"Opening your game launcher first, then Rocket League. This can take a minute.");
+        return true;
+    }
     const std::uint64_t served_base = armed ? g_proxy->served_request_count() : 0;
     if (armed && !borrow_windows_proxy(error)) {
         set_status(L"Rocket League was not started: " + app::utf8_to_wide(error), true);
@@ -1411,6 +1441,13 @@ bool launch_game() {
     return true;
 }
 
+// Nothing was started, so do not leave the proxy on. The launch error stays visible.
+void stop_proxy_after_failed_start() {
+    KillTimer(g_window, kGameWatchTimer);
+    if (g_proxy && !g_settings.has_recovery_snapshot()) g_proxy->stop();
+    publish_state();
+}
+
 // One click: arm the proxy if needed, then start the game, or restart it when the button said so.
 void play(const std::string& name, bool restart_confirmed) {
     bool running = false;
@@ -1432,11 +1469,10 @@ void play(const std::string& name, bool restart_confirmed) {
     if (was_armed ? !save_current_name(name, false) : !activate_proxy(name)) return;
     if (running) {
         restart_game_keep_proxy();
-    } else if (!launch_game() && !was_armed) {
-        // Nothing was started, so do not leave the proxy on. The launch error stays visible.
-        KillTimer(g_window, kGameWatchTimer);
-        if (!g_settings.has_recovery_snapshot()) g_proxy->stop();
-        publish_state();
+    } else if (!launch_game()) {
+        if (!was_armed) stop_proxy_after_failed_start();
+    } else {
+        g_stop_proxy_if_start_fails = !was_armed && g_restart_in_progress.load();
     }
 }
 
@@ -1919,13 +1955,16 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         std::unique_ptr<RestartResult> result(reinterpret_cast<RestartResult*>(lparam));
         if (g_restart_thread.joinable()) g_restart_thread.join();
         g_restart_in_progress.store(false);
+        const bool stop_if_failed = std::exchange(g_stop_proxy_if_start_fails, false);
         if (!result) {
             set_status(L"Restore & restart finished without a result. Check the app log.", true);
             return 0;
         }
         set_status(result->status, !result->error.empty());
         if (!result->error.empty()) {
-            MessageBoxW(window, result->error.c_str(), L"Rocket League restart failed", MB_OK | MB_ICONERROR);
+            if (stop_if_failed) stop_proxy_after_failed_start();
+            show_main_window();
+            MessageBoxW(window, result->error.c_str(), L"Rocket League was not started", MB_OK | MB_ICONERROR);
         } else if (!g_restart_restores_proxy.load() && g_proxy && g_proxy->is_running()) {
             watch_game_start(g_restart_served_base.load(), g_restart_clicked_at);
         }
@@ -1977,7 +2016,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             hide_to_tray(L"Still running, because Rocket League needs it. Right-click this icon to quit.")) return 0;
         if (g_restart_in_progress.load()) {
             if (quit) show_main_window();
-            set_status(L"Please wait for the Rocket League restart to finish before closing the app.", true);
+            set_status(L"Please wait for Rocket League to start before closing the app.", true);
             return 0;
         }
         if (g_restart_thread.joinable()) g_restart_thread.join();
@@ -2099,7 +2138,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     wc.lpfnWndProc = window_proc;
     wc.lpszClassName = kClassName;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIcon = large_app_icon();
+    wc.hIconSm = small_app_icon();
     wc.hbrBackground = CreateSolidBrush(RGB(9, 12, 21));
     if (!RegisterClassExW(&wc)) {
         MessageBoxW(nullptr, L"Could not register the application window class.", L"RL Name Spoofer", MB_OK | MB_ICONERROR);

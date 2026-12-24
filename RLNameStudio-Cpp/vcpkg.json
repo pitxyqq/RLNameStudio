@@ -1,5 +1,5 @@
 {
   "name": "rl-name-studio-cpp",
-  "version-string": "2.3.0",
+  "version-string": "2.3.1",
   "dependencies": ["openssl", "nlohmann-json", "webview2-sdk"]
 }

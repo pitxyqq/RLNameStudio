@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Same rocket tag with fewer, larger shapes, so it stays readable at 16-40 px. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#2b27a8"/><stop offset=".55" stop-color="#4a46ea"/><stop offset="1" stop-color="#4fcfe4"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <g transform="rotate(45 256 256) translate(0 -6)">
+    <path d="M176 380C164 450 210 490 256 566C302 490 348 450 336 380Z" fill="#ffb02e"/>
+    <path d="M150 240L78 350V420L160 384ZM362 240L434 350V420L352 384Z" fill="#ff5c9d"/>
+    <path d="M232 14Q256 -10 280 14L352 100Q364 114 364 134V358Q364 392 330 392H182Q148 392 148 358V134Q148 114 160 100Z" fill="#fff"/>
+    <circle cx="256" cy="150" r="54" fill="#2b27a8"/>
+    <rect x="190" y="262" width="132" height="56" rx="28" fill="#4a46ea"/>
+  </g>
+</svg>

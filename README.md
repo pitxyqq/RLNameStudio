@@ -1,3 +1,5 @@
+<img src="RLNameStudio-Cpp/assets/icon.png" alt="RL Name Studio icon: a name tag shaped like a rocket" width="112">
+
 # RL Name Studio — Native C++ Edition
 
 A Windows-native C++/Win32 app for setting a custom Rocket League display name through a local, opt-in HTTPS proxy. It builds a single portable `RLNameStudio.exe`; no Python runtime is needed. The HTML/CSS interface is embedded in the executable and hosted by Microsoft Edge WebView2.
@@ -61,6 +63,7 @@ See [RLNameStudio-Cpp/README.md](RLNameStudio-Cpp/README.md) for detailed usage,
 build.bat                  Root build wrapper
 RLNameStudio-Cpp\          Application source, CMake project, and docs
   src\                     C++ sources and embedded ui.html
+  assets\                  App icon and its source drawings
   tests\                   Tests, run by GitHub Actions
   CMakeLists.txt
   build.bat                Project-level build script
