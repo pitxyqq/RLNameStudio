@@ -29,6 +29,8 @@ std::filesystem::path recovery_path();
 std::string load_display_name();
 NameTagSettings load_name_tag();
 bool save_name_tag(const NameTagSettings& settings, std::string& error);
+bool load_stop_after_name();
+bool save_stop_after_name(bool enabled, std::string& error);
 ControllerDeadzoneSettings load_controller_deadzones();
 bool save_controller_deadzones(const ControllerDeadzoneSettings& settings, std::string& error);
 OverlayHotkeySettings load_overlay_hotkey();

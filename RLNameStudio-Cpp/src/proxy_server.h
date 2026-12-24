@@ -90,6 +90,9 @@ public:
     std::shared_ptr<SSL_CTX> leaf_context(const std::string& host, std::string& error);
     SSL_CTX* upstream_context() const { return upstream_ctx_.get(); }
     std::string current_name();
+    // The account the game logged in with; kept in memory only and never logged.
+    void note_login(const std::string& account);
+    std::string own_account();
     void note_rewrite() { rewritten_responses_.fetch_add(1); }
     void note_served(const std::string& name, const std::string& host, const std::string& target, bool changed);
     // Monotonic count of profile responses that carried displayName to the game. The UI uses
@@ -115,6 +118,7 @@ private:
 
     std::mutex name_mutex_;
     std::string display_name_;
+    std::string own_account_;
     std::string other_route_;
 
     // Every live socket (client and upstream) so stop() can unblock any pending read.

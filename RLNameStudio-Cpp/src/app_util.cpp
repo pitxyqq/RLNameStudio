@@ -238,6 +238,19 @@ bool save_name_tag(const NameTagSettings& settings, std::string& error) {
     return write_config(value, error);
 }
 
+bool load_stop_after_name() {
+    std::string error;
+    const Json value = read_config(error);
+    return error.empty() && value.contains("stop_after_name") && value["stop_after_name"].is_boolean() && value["stop_after_name"].get<bool>();
+}
+
+bool save_stop_after_name(bool enabled, std::string& error) {
+    Json value = read_config(error);
+    if (!error.empty()) return false;
+    value["stop_after_name"] = enabled;
+    return write_config(value, error);
+}
+
 ControllerDeadzoneSettings load_controller_deadzones() {
     std::string error;
     const Json value = read_config(error);

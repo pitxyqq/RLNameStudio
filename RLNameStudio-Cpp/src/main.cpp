@@ -1,5 +1,6 @@
 #include "app_util.h"
 #include "cert_manager.h"
+#include "proxy_guard.h"
 #include "proxy_server.h"
 #include "resource.h"
 #include "store_launcher.h"
@@ -57,6 +58,9 @@ EventRegistrationToken g_web_message_token{};
 std::string g_display_name;
 std::string g_selected_profile;
 app::NameTagSettings g_name_tag;
+bool g_stop_after_name = false; // Optional: stop the proxy once the name has been applied.
+std::uint64_t g_stop_after_count = 0;
+ULONGLONG g_stop_after_quiet_since = 0;
 app::ControllerDeadzoneSettings g_controller_deadzones;
 std::vector<std::string> g_profiles;
 std::wstring g_status_text = L"Ready.";
@@ -92,6 +96,9 @@ constexpr int kRestartWatchLimitSeconds = 180;
 // While the proxy runs: notices when Rocket League has closed, then stops the proxy.
 constexpr UINT_PTR kGameWatchTimer = 5;
 constexpr UINT kGameWatchIntervalMs = 2000;
+constexpr UINT_PTR kStopAfterNameTimer = 6;
+// The game asks for the name two or three times while it logs in, so wait until that is over.
+constexpr ULONGLONG kStopAfterNameQuietMs = 10000;
 constexpr int kGameGoneTicks = 5; // About 10 s, longer than the hand-over from the launcher to the game.
 bool g_game_seen = false;
 int g_game_gone_ticks = 0;
@@ -369,6 +376,7 @@ void publish_state() {
         {"displayName", g_display_name},
         {"nameTag", g_name_tag.value},
         {"nameTagEnabled", g_name_tag.enabled},
+        {"stopAfterName", g_stop_after_name},
         {"controllerDeadzones", {
             {"left", g_controller_deadzones.left},
             {"right", g_controller_deadzones.right}
@@ -823,7 +831,11 @@ bool borrow_windows_proxy(std::string& error) {
     }
     if (g_settings.has_recovery_snapshot() && !g_settings.restore(error)) return false;
     g_proxy->set_other_route(g_settings.own_proxy());
-    return g_settings.activate(g_proxy->port(), error);
+    if (!g_settings.activate(g_proxy->port(), error)) return false;
+    if (std::string guard_error; !proxy_guard::start(guard_error)) {
+        app::log_line("WARN", "Could not start the guard that puts the Windows proxy back after a crash: " + guard_error);
+    }
+    return true;
 }
 
 // Returns the Windows setting. The snapshot is kept on failure so it can be retried.
@@ -933,6 +945,26 @@ void watch_for_game_exit() {
     if (g_proxy->is_running()) return; // deactivate_proxy() reported the problem.
     set_status(L"Rocket League closed, so the proxy was stopped. Press Play when you want to go again.");
     if (!IsWindowVisible(g_window)) notify_from_tray(L"Rocket League closed, so the proxy was stopped.");
+}
+
+// The optional switch: the game keeps the name it already has, and nothing stays running.
+void stop_after_name_if_quiet() {
+    if (!g_stop_after_name || !g_proxy || !g_proxy->is_running() || g_game_start_pending || g_restart_in_progress.load()) {
+        KillTimer(g_window, kStopAfterNameTimer);
+        return;
+    }
+    const auto count = g_proxy->served_request_count();
+    if (count != g_stop_after_count) {
+        g_stop_after_count = count;
+        g_stop_after_quiet_since = GetTickCount64();
+        return;
+    }
+    if (GetTickCount64() - g_stop_after_quiet_since < kStopAfterNameQuietMs) return;
+    KillTimer(g_window, kStopAfterNameTimer);
+    app::log_line("INFO", "The name is applied; stopping the proxy because of the 'stop after the name change' switch.");
+    deactivate_proxy();
+    if (g_proxy->is_running()) return; // deactivate_proxy() reported the problem.
+    set_status(L"Name applied and the proxy is off. Epic voice chat, achievements and cloud saves are unavailable until the game restarts.");
 }
 
 void install_certificate() {
@@ -1726,6 +1758,18 @@ void handle_web_message(ICoreWebView2WebMessageReceivedEventArgs* args) {
             set_status(g_name_tag.enabled
                 ? L"Tag enabled in the display name returned by supported proxied profile responses. It does not change your club tag."
                 : L"Tag disabled in the proxied display name.");
+        } else if (type == "stop_after_name") {
+            if (!request.contains("enabled") || !request["enabled"].is_boolean()) return;
+            const bool enabled = request["enabled"].get<bool>();
+            std::string error;
+            if (!app::save_stop_after_name(enabled, error)) {
+                set_status(L"Could not save this switch: " + app::utf8_to_wide(error), true);
+                return;
+            }
+            g_stop_after_name = enabled;
+            set_status(enabled
+                ? L"From the next start, the proxy turns off about 10 seconds after your name is applied."
+                : L"The proxy stays on while you play and turns off when the game closes.");
         } else if (type == "profile_save") {
             save_profile(name);
         } else if (type == "profile_select") {
@@ -1975,6 +2019,10 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             watch_for_game_exit();
             return 0;
         }
+        if (wparam == kStopAfterNameTimer) {
+            stop_after_name_if_quiet();
+            return 0;
+        }
         if (wparam == kRestartWatchTimer) {
             const ULONGLONG elapsed_ms = GetTickCount64() - g_restart_watch_started;
             const bool listening = g_proxy && g_proxy->is_running();
@@ -1990,9 +2038,19 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             if (served) {
                 const auto seconds = static_cast<unsigned long long>((elapsed_ms + 500) / 1000);
                 app::log_line("INFO", "Rocket League asked for the name " + std::to_string(seconds) + " s after the start request; Windows proxy returned.");
-                set_status(L"Name applied after " + std::to_wstring(seconds) + L" s, and Windows proxy settings are back to normal. The app stays in the tray while you play.");
+                const std::wstring applied = L"Name applied after " + std::to_wstring(seconds) + L" s, and Windows proxy settings are back to normal. ";
+                if (g_stop_after_name) {
+                    g_stop_after_count = g_proxy->served_request_count();
+                    g_stop_after_quiet_since = GetTickCount64();
+                    if (SetTimer(window, kStopAfterNameTimer, 1000, nullptr) == 0) app::log_line("WARN", "Could not schedule stopping the proxy after the name change.");
+                }
+                set_status(applied + (g_stop_after_name
+                    ? L"The app's own proxy stops in about 10 seconds."
+                    : L"The app stays in the tray while you play."));
                 if (!g_overlay_enabled && IsWindowVisible(window)) {
-                    hide_to_tray(L"Your name is applied. The app waits here while you play and stops when the game closes.");
+                    hide_to_tray(g_stop_after_name
+                        ? L"Your name is applied. The proxy turns off in about 10 seconds."
+                        : L"Your name is applied. The app waits here while you play and stops when the game closes.");
                 }
             } else if (expired) {
                 set_status(L"Rocket League has not asked for your name within 3 minutes, so Windows proxy settings were put back. Check that the game reached the main menu, then press Play again.", true);
@@ -2084,6 +2142,8 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     // Elevated network-cut helper: does its job and exits before any UI or single-instance check.
     if (int helper_exit = 0; net_blip::run_helper_if_requested(GetCommandLineW(), helper_exit)) return helper_exit;
+    // Windowless copy that puts the Windows proxy back if the app crashes while it is in use.
+    if (proxy_guard::run_if_requested(GetCommandLineW())) return 0;
     const HRESULT com_result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(com_result)) {
         MessageBoxW(nullptr, L"Could not initialize Windows COM for the app interface.", L"RL Name Spoofer", MB_OK | MB_ICONERROR);
@@ -2126,6 +2186,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     g_display_name = app::load_display_name();
     g_selected_profile = app::load_selected_profile();
     g_name_tag = app::load_name_tag();
+    g_stop_after_name = app::load_stop_after_name();
     g_controller_deadzones = app::load_controller_deadzones();
     g_overlay_hotkey = app::load_overlay_hotkey();
     g_profiles = app::load_name_profiles();

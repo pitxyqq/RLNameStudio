@@ -2,6 +2,8 @@
 // They never change the real proxy settings, install a certificate, or contact Epic.
 #include "app_util.h"
 #include "cert_manager.h"
+#include "profile_rewrite.h"
+#include "proxy_guard.h"
 #include "proxy_server.h"
 #include "store_launcher.h"
 #include "win_proxy_settings.h"
@@ -257,6 +259,85 @@ void test_settings() {
     check(real_settings() == real_before, "the real Windows settings did not change");
 }
 
+// The app "crashes" here while the Windows proxy is borrowed. No clean-up code runs.
+int crash_while_borrowing(bool put_back_first) {
+    std::string error;
+    WindowsProxySettings settings;
+    if (!settings.activate(kDefaultProxyPort, error) || !proxy_guard::start(error)) return 2;
+    if (put_back_first) { settings.restore(error); return 0; }
+    Sleep(700);
+    TerminateProcess(GetCurrentProcess(), 3);
+    return 3;
+}
+
+DWORD run_self(const std::wstring& arguments) {
+    wchar_t self[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::wstring command = L"\"" + std::wstring(self) + L"\" " + arguments;
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(self, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process)) return 99;
+    WaitForSingleObject(process.hProcess, 20000);
+    DWORD code = 99;
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return code;
+}
+
+template <typename Condition>
+bool wait_for(Condition condition);
+
+void test_guard() {
+    const auto real_before = real_settings();
+    RegDeleteTreeW(HKEY_CURRENT_USER, kTestRoot);
+    HKEY key = nullptr;
+    RegCreateKeyExW(HKEY_CURRENT_USER, RLNS_INTERNET_SETTINGS_KEY, 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr);
+    const DWORD off = 0;
+    RegSetValueExW(key, L"ProxyEnable", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&off), sizeof(off));
+    SetEnvironmentVariableW(L"RLNS_TEST_DIR", g_dir.c_str());
+    const WindowsProxySettings settings;
+
+    check(run_self(L"crash") == 3, "the app ends without cleaning up");
+    check(wait_for([&] { return !settings.has_recovery_snapshot(); }), "the guard notices");
+    check(number(L"ProxyEnable") == 0 && text(L"ProxyServer") == L"<none>" && text(L"AutoConfigURL") == L"<none>", "the Windows proxy is put back");
+    check(run_self(L"no-crash") == 0 && number(L"ProxyEnable") == 0 && !settings.has_recovery_snapshot(), "a normal start is not disturbed");
+    Sleep(1200);
+    check(number(L"ProxyEnable") == 0 && text(L"ProxyServer") == L"<none>", "and stays that way");
+    RegCloseKey(key);
+    RegDeleteTreeW(HKEY_CURRENT_USER, kTestRoot);
+    check(real_settings() == real_before, "the real Windows settings did not change");
+}
+
+// ---- names --------------------------------------------------------------------
+void test_names() {
+    const std::string me = "0123456789abcdef0123456789abcdef", friend_id = "fedcba9876543210fedcba9876543210";
+    const std::string path = "/epic/id/v2/sdk/accounts?accountId=";
+    const auto profile = [](const std::string& id, const std::string& name) {
+        return R"([{"accountId":")" + id + R"(","displayName":")" + name + R"("}])";
+    };
+    check(account_from_login("/epic/oauth/v2/token", R"({"access_token":"x","account_id":")" + me + R"("})") == me, "your account is recognised at login");
+    check(account_from_login("/epic/id/v2/sdk/accounts", R"({"account_id":")" + friend_id + R"("})").empty(), "other responses cannot claim to be a login");
+    check(account_from_login("/epic/oauth/v2/token", R"({"access_token":"x"})").empty(), "a login without an account is ignored");
+    check(account_from_login("/epic/oauth/v2/token", R"({"account_id":)").empty(), "broken data is ignored");
+
+    std::string body = profile(me, "Real");
+    check(rewrite_profile(body, path + me, "New", me) == NameResult::Changed && body == profile(me, "New"), "your own name is changed");
+    check(rewrite_profile(body, path + me, "New", me) == NameResult::AlreadySet, "it is not changed twice");
+    body = profile(friend_id, "Friend");
+    check(rewrite_profile(body, path + friend_id, "New", me) == NameResult::SomeoneElse && body == profile(friend_id, "Friend"), "a friend looked up alone keeps their name");
+    body = R"({"displayName":"Friend"})";
+    check(rewrite_profile(body, path + friend_id, "New", me) == NameResult::SomeoneElse, "a friend known only from the request keeps their name");
+    body = R"({"id":")" + me + R"(","displayName":"Real"})";
+    check(rewrite_profile(body, "/account/api/public/account/" + me, "New", me) == NameResult::Changed, "the older account service works too");
+    body = R"([{"accountId":")" + me + R"(","displayName":"Real"},{"accountId":")" + friend_id + R"(","displayName":"Friend"}])";
+    const std::string list = body;
+    check(rewrite_profile(body, path + me + "&accountId=" + friend_id, "New", me) == NameResult::NoProfile && body == list, "lists of players are not touched");
+    body = profile(me, "Real");
+    check(rewrite_profile(body, path + me, "New", "") == NameResult::Changed, "the name still works before a login was seen");
+}
+
 // ---- proxy ------------------------------------------------------------------
 struct RunningProxy {
     CertificateManager certificates;
@@ -409,6 +490,12 @@ void test_game_inspection() {
 int main(int argc, char** argv) {
     const std::string group = argc > 1 ? argv[1] : "";
     if (group == "play-launcher") return play_launcher(argc > 2 ? argv[2] : "0");
+    wchar_t shared[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"RLNS_TEST_DIR", shared, MAX_PATH) != 0) { // Started by the guard test.
+        g_dir = shared;
+        if (proxy_guard::run_if_requested(GetCommandLineW())) return 0;
+        if (group == "crash" || group == "no-crash") return crash_while_borrowing(group == "no-crash");
+    }
     g_dir = std::filesystem::temp_directory_path() / ("rlns-tests-" + group + "-" + std::to_string(GetCurrentProcessId()));
     std::filesystem::create_directories(g_dir);
     if (group == "certificates") test_certificates();
@@ -417,8 +504,10 @@ int main(int argc, char** argv) {
     else if (group == "routing") test_routing();
     else if (group == "privacy") test_privacy();
     else if (group == "launcher") test_launcher();
+    else if (group == "names") test_names();
+    else if (group == "guard") test_guard();
     else if (group == "game-inspection") test_game_inspection();
-    else check(false, "usage: rlns_tests certificates|key-storage|settings|routing|privacy|launcher|game-inspection");
+    else check(false, "usage: rlns_tests certificates|key-storage|settings|routing|privacy|launcher|names|guard|game-inspection");
     std::error_code ignored;
     std::filesystem::remove_all(g_dir, ignored); // Created above, unique to this process.
     std::printf("failures: %d\n", g_failures);

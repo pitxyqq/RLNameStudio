@@ -261,6 +261,10 @@
     .served-status .served-label { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; opacity: .7; }
     .served-status strong { font-size: 15px; overflow-wrap: anywhere; }
     .served-status small { opacity: .75; }
+    .switch-row { display: flex; align-items: flex-start; gap: 10px; margin-top: 14px; cursor: pointer; }
+    .switch-row input { flex: none; width: 17px; height: 17px; margin: 1px 0 0; accent-color: var(--blue); cursor: pointer; }
+    .switch-row strong { display: block; font-size: 12px; }
+    .switch-row small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.5; }
     .name-requests { margin-top: 8px; }
     .name-requests summary { cursor: pointer; font-size: 12px; }
     .name-requests ol { margin: 8px 0 0; padding-left: 18px; max-height: 180px; overflow: auto; font-size: 11px; display: grid; gap: 3px; }
@@ -386,6 +390,11 @@
             <button id="deactivate" class="button">Stop</button>
           </div>
           <small id="game-launch-status" class="play-status">Checking Rocket League status…</small>
+          <label class="switch-row">
+            <input id="stop-after-name" type="checkbox">
+            <span><strong>Stop the proxy right after the name change</strong>
+            <small>Off (recommended): friends, voice chat, achievements and cloud saves work normally while you play. On: your name is applied, then everything turns off, but those Epic features may not work until you restart the game.</small></span>
+          </label>
           <div id="served-status" class="served-status">
             <span class="served-label">Last sent to the game</span>
             <strong id="served-name">Nothing sent yet</strong>
@@ -398,7 +407,7 @@
           </div>
           <div class="divider"></div>
           <div class="proxy-row">
-            <div><strong>One click, then play</strong><small>Play turns the proxy on and starts the game. Once your name arrives, the app moves to the tray, and it stops by itself about 10 seconds after the game closes.</small></div>
+            <div><strong>One click, then play</strong><small>Play turns the proxy on and starts the game. Once your name arrives, the app moves to the tray, and it stops by itself about 10 seconds after the game closes, or right after the name change if you turn that switch on.</small></div>
           </div>
           <details class="name-requests">
             <summary>Manual controls</summary>
@@ -942,6 +951,7 @@
     }
     function applyState(next) {
       state = next;
+      document.getElementById('stop-after-name').checked = !!state.stopAfterName;
       if (document.activeElement !== nameInput) nameInput.value = state.displayName || '';
       if (document.activeElement !== document.getElementById('name-tag')) {
         document.getElementById('name-tag').value = state.nameTag || '';
@@ -1103,6 +1113,7 @@
       if (!flushNameTagSave()) return;
       send('activate', { name: nameInput.value });
     });
+    document.getElementById('stop-after-name').addEventListener('change', event => send('stop_after_name', { enabled: event.target.checked }));
     document.getElementById('deactivate').addEventListener('click', () => send('deactivate'));
     document.getElementById('recover').addEventListener('click', () => {
       clearTimeout(saveTimer);

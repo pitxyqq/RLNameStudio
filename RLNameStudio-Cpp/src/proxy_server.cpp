@@ -1,4 +1,5 @@
 #include "proxy_server.h"
+#include "profile_rewrite.h"
 #include "app_util.h"
 
 #include <winsock2.h>
@@ -483,28 +484,6 @@ bool is_json_type(const std::string& content_type) {
     return media == "application/json" || (media.size() > 5 && media.ends_with("+json"));
 }
 
-enum class NameResult { NoProfile, AlreadySet, Changed };
-
-NameResult modify_profile_json(std::string& body, const std::string& desired) {
-    // Cheap reject before a full parse: almost no responses carry the field.
-    if (body.find("\"displayName\"") == std::string::npos) return NameResult::NoProfile;
-    try {
-        auto value = nlohmann::json::parse(body);
-        nlohmann::json* profile = nullptr;
-        if (value.is_object() && value.contains("displayName") && value["displayName"].is_string()) profile = &value;
-        // A one-entry array is the player's own lookup; longer arrays are batch lookups
-        // (friends, party members) and are never touched.
-        else if (value.is_array() && value.size() == 1 && value[0].is_object() && value[0].contains("displayName") && value[0]["displayName"].is_string()) profile = &value[0];
-        if (!profile) return NameResult::NoProfile;
-        if ((*profile)["displayName"].get<std::string>() == desired) return NameResult::AlreadySet;
-        (*profile)["displayName"] = desired;
-        body = value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
-        return NameResult::Changed;
-    } catch (const std::exception&) {
-        return NameResult::NoProfile; // Invalid or unsupported JSON passes through unchanged.
-    }
-}
-
 void set_socket_timeouts(SOCKET s, DWORD timeout_ms) {
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
@@ -823,8 +802,9 @@ bool tls_intercept(ProxyServer& server, SOCKET client_socket, const std::string&
                 if (complete) {
                     std::string wire_body;
                     const std::string desired = server.current_name();
-                    const NameResult name_result = modify_profile_json(body, desired);
-                    if (name_result != NameResult::NoProfile) {
+                    server.note_login(account_from_login(request.target, body));
+                    const NameResult name_result = rewrite_profile(body, request.target, desired, server.own_account());
+                    if (name_result == NameResult::AlreadySet || name_result == NameResult::Changed) {
                         server.note_served(desired, host, request.target, name_result == NameResult::Changed);
                         // Name responses must not be reused from any HTTP cache or revalidated
                         // into a 304: every time the game asks, it should get the current name.
@@ -1027,7 +1007,7 @@ bool ProxyServer::start(const std::string& display_name, std::string& error) {
         app::log_line("WARN", "Port " + std::to_string(kDefaultProxyPort) + " is owned by another program; using " + std::to_string(bound_port) + " instead.");
     }
     port_.store(bound_port);
-    { std::lock_guard guard(name_mutex_); display_name_ = display_name; }
+    { std::lock_guard guard(name_mutex_); display_name_ = display_name; own_account_.clear(); }
     upstream_ctx_ = std::move(upstream);
     listener_.store(listener);
     running_ = true;
@@ -1074,6 +1054,18 @@ void ProxyServer::update_name(const std::string& display_name) {
 std::string ProxyServer::current_name() {
     std::lock_guard guard(name_mutex_);
     return display_name_;
+}
+
+void ProxyServer::note_login(const std::string& account) {
+    if (account.empty()) return;
+    std::lock_guard guard(name_mutex_);
+    if (own_account_ == account) return;
+    own_account_ = account;
+    app::log_line("INFO", "Recognised your own account from the game's login; other players' names are left alone.");
+}
+std::string ProxyServer::own_account() {
+    std::lock_guard guard(name_mutex_);
+    return own_account_;
 }
 
 void ProxyServer::track_socket(SOCKET s) {
