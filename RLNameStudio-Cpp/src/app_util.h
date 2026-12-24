@@ -12,9 +12,10 @@ struct NameTagSettings {
     bool enabled = false;
 };
 
-struct ControllerDeadzoneSettings {
-    double left = 0.1;
-    double right = 0.1;
+struct ControllerDeadzoneSettings { // 0 leaves that stick to the setting inside the game.
+    double left = 0.0;
+    double right = 0.0;
+    bool enabled = true; // Off keeps the values but uses neither of them.
 };
 
 struct OverlayHotkeySettings {

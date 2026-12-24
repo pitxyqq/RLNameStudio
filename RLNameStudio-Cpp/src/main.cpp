@@ -1,5 +1,7 @@
 #include "app_util.h"
 #include "cert_manager.h"
+#include "game_controllers.h"
+#include "game_deadzones.h"
 #include "proxy_guard.h"
 #include "proxy_server.h"
 #include "resource.h"
@@ -10,6 +12,9 @@
 
 #include <windows.h>
 #include <Xinput.h>
+#include <map>
+#include <hidusage.h>
+#include <hidsdi.h>
 #include <unknwn.h>
 #include <shellapi.h>
 #include <commdlg.h>
@@ -73,10 +78,14 @@ bool g_overlay_hotkey_capture = false;
 std::atomic<bool> g_restart_in_progress{false};
 std::atomic<bool> g_restart_restores_proxy{true};
 std::thread g_restart_thread;
+std::thread g_controller_thread;
+bool g_controller_busy = false;
+bool g_controller_tab_open = false;
 constexpr UINT kRestartCompleteMessage = WM_APP + 1;
 constexpr UINT kUpdateCheckCompleteMessage = WM_APP + 2;
 constexpr UINT kTrayMessage = WM_APP + 3;
 constexpr UINT kShowWindowMessage = WM_APP + 4; // Posted by a second copy of the app.
+constexpr UINT kControllerActionMessage = WM_APP + 5; // A connect or disconnect has finished.
 constexpr UINT kTrayIconId = 1;
 constexpr UINT kTrayOpenCommand = 1;
 constexpr UINT kTrayQuitCommand = 2;
@@ -96,6 +105,10 @@ constexpr int kRestartWatchLimitSeconds = 180;
 // While the proxy runs: notices when Rocket League has closed, then stops the proxy.
 constexpr UINT_PTR kGameWatchTimer = 5;
 constexpr UINT kGameWatchIntervalMs = 2000;
+constexpr UINT_PTR kControllerListTimer = 7;
+constexpr UINT_PTR kUpdateRetryTimer = 8;
+constexpr UINT kUpdateRetryMs = 30000;
+int g_update_retries_left = 3; // The check at start can fail when the internet connection is not up yet.
 constexpr UINT_PTR kStopAfterNameTimer = 6;
 // The game asks for the name two or three times while it logs in, so wait until that is over.
 constexpr ULONGLONG kStopAfterNameQuietMs = 10000;
@@ -379,7 +392,8 @@ void publish_state() {
         {"stopAfterName", g_stop_after_name},
         {"controllerDeadzones", {
             {"left", g_controller_deadzones.left},
-            {"right", g_controller_deadzones.right}
+            {"right", g_controller_deadzones.right},
+            {"enabled", g_controller_deadzones.enabled}
         }},
         {"overlayEnabled", g_overlay_enabled},
         {"overlayHotkey", g_overlay_hotkey.virtual_key},
@@ -508,13 +522,93 @@ void publish_controller_status() {
             {"rightTrigger", static_cast<double>(gamepad.bRightTrigger) / 255.0}
         });
     }
+    nlohmann::json devices = nlohmann::json::array();
+    for (const auto& item : game_controllers::list()) {
+        devices.push_back({
+            {"id", app::wide_to_utf8(item.id)},
+            {"inputId", app::wide_to_utf8(item.input_id)},
+            {"name", item.name},
+            {"bluetooth", !item.address.empty()},
+            {"tag", item.address.empty() ? "" : app::wide_to_utf8(item.address.substr(8))},
+            {"state", item.state == game_controllers::State::connected ? "connected" : item.state == game_controllers::State::off ? "off" : "disabled"}
+        });
+    }
     const nlohmann::json status{
         {"type", "controller_status"},
-        {"controllers", std::move(controllers)}
+        {"controllers", std::move(controllers)},
+        {"devices", std::move(devices)},
+        {"busy", g_controller_busy}
     };
     const std::wstring payload = app::utf8_to_wide(status.dump());
     const HRESULT result = g_webview->PostWebMessageAsJson(payload.c_str());
     if (FAILED(result)) app::log_line("ERROR", "Could not update controller status in the HTML UI (HRESULT " + std::to_string(result) + ").");
+}
+
+// While the Controller tab is open, a button press lights up that controller in the list. That is
+// how two controllers with the same name are told apart. Nothing is read when the tab is closed.
+struct PressedButtons {
+    std::string input_id;
+    std::vector<BYTE> layout;
+    bool down = false;
+};
+std::map<HANDLE, PressedButtons> g_raw_controllers;
+
+void watch_controller_buttons(bool enable) {
+    if (enable == g_controller_tab_open) return;
+    RAWINPUTDEVICE devices[2]{};
+    for (int i = 0; i < 2; ++i) {
+        devices[i].usUsagePage = HID_USAGE_PAGE_GENERIC;
+        devices[i].usUsage = i == 0 ? HID_USAGE_GENERIC_GAMEPAD : HID_USAGE_GENERIC_JOYSTICK;
+        devices[i].dwFlags = enable ? RIDEV_INPUTSINK : RIDEV_REMOVE;
+        devices[i].hwndTarget = enable ? g_window : nullptr;
+    }
+    if (!RegisterRawInputDevices(devices, 2, sizeof(devices[0]))) app::log_line("WARN", "Controller button presses cannot be shown in the list.");
+    g_controller_tab_open = enable;
+    g_raw_controllers.clear();
+}
+
+void note_controller_input(HRAWINPUT handle) {
+    if (!g_controller_tab_open || !g_webview || !IsWindowVisible(g_window)) return;
+    alignas(8) BYTE buffer[2048];
+    UINT size = sizeof(buffer);
+    const UINT copied = GetRawInputData(handle, RID_INPUT, buffer, &size, sizeof(RAWINPUTHEADER));
+    if (copied == static_cast<UINT>(-1) || copied == 0) return;
+    auto& input = *reinterpret_cast<RAWINPUT*>(buffer);
+    if (input.header.dwType != RIM_TYPEHID || input.data.hid.dwCount == 0) return;
+    auto& device = g_raw_controllers[input.header.hDevice];
+    if (device.input_id.empty()) {
+        wchar_t path[512]{};
+        UINT length = 512;
+        if (GetRawInputDeviceInfoW(input.header.hDevice, RIDI_DEVICENAME, path, &length) == static_cast<UINT>(-1)) return;
+        device.input_id = app::wide_to_utf8(game_controllers::device_id_from_path(path));
+        if (device.input_id.empty()) device.input_id = "unknown";
+        UINT bytes = 0;
+        GetRawInputDeviceInfoW(input.header.hDevice, RIDI_PREPARSEDDATA, nullptr, &bytes);
+        device.layout.resize(bytes);
+        if (bytes == 0 || GetRawInputDeviceInfoW(input.header.hDevice, RIDI_PREPARSEDDATA, device.layout.data(), &bytes) == static_cast<UINT>(-1)) device.layout.clear();
+    }
+    if (device.layout.empty()) return;
+    USAGE pressed[64]{};
+    ULONG count = 64;
+    if (HidP_GetUsages(HidP_Input, HID_USAGE_PAGE_BUTTON, 0, pressed, &count, reinterpret_cast<PHIDP_PREPARSED_DATA>(device.layout.data()),
+            reinterpret_cast<PCHAR>(input.data.hid.bRawData), input.data.hid.dwSizeHid) != HIDP_STATUS_SUCCESS) return;
+    const bool down = count > 0;
+    if (down && !device.down) {
+        const nlohmann::json message{{"type", "controller_pressed"}, {"inputId", device.input_id}};
+        g_webview->PostWebMessageAsJson(app::utf8_to_wide(message.dump()).c_str());
+    }
+    device.down = down;
+}
+
+// A game update can reset its input settings, so they are checked before each start.
+// A stick at 0 is left alone here; moving its slider to 0 is what removes the setting.
+void prepare_game_deadzones() {
+    const auto settings = app::load_controller_deadzones();
+    const auto change = game_deadzones::change_for(settings.left, settings.right, settings.enabled, std::nullopt);
+    std::string error;
+    if (!game_deadzones::apply(game_deadzones::input_file(), app::app_dir() / L"TAInput-original.ini", change, error)) {
+        app::log_line("WARN", "The stick deadzones could not be set for Rocket League: " + error);
+    }
 }
 
 void set_status(const std::wstring& message, bool is_error = false) {
@@ -1323,6 +1417,7 @@ RestartResult perform_game_restart(bool restore_proxy) {
                 app::utf8_to_wide(error)};
     }
 
+    prepare_game_deadzones();
     if (!restore_proxy) {
         const auto launcher = store_launcher::for_uri(uri);
         if (!store_launcher::is_running(launcher) && !store_launcher::open_and_wait(launcher, {}, error)) {
@@ -1448,6 +1543,7 @@ bool launch_game() {
         set_status(L"Opening your game launcher first, then Rocket League. This can take a minute.");
         return true;
     }
+    prepare_game_deadzones();
     const std::uint64_t served_base = armed ? g_proxy->served_request_count() : 0;
     if (armed && !borrow_windows_proxy(error)) {
         set_status(L"Rocket League was not started: " + app::utf8_to_wide(error), true);
@@ -1543,6 +1639,23 @@ void delete_profile(const std::string& name) {
     set_status(L"Name configuration deleted. Your current display name is unchanged.");
 }
 
+// Windows can take a few seconds, or wait for permission, so this runs in the background.
+void switch_controller(const std::wstring& id, bool connect) {
+    if (g_controller_thread.joinable()) g_controller_thread.join();
+    g_controller_busy = true;
+    set_status(connect ? L"Connecting the controller…" : L"Disconnecting the controller…");
+    publish_controller_status();
+    g_controller_thread = std::thread([id, connect, window = g_window] {
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        auto error = std::make_unique<std::string>();
+        const bool done = connect ? game_controllers::connect(id, window, *error) : game_controllers::disconnect(id, window, *error);
+        if (SUCCEEDED(com)) CoUninitialize();
+        if (done) error->clear();
+        else if (error->empty()) *error = "The controller could not be changed.";
+        if (PostMessageW(window, kControllerActionMessage, connect ? 1 : 0, reinterpret_cast<LPARAM>(error.get()))) error.release();
+    });
+}
+
 void handle_web_message(ICoreWebView2WebMessageReceivedEventArgs* args) {
     LPWSTR source = nullptr;
     const HRESULT source_result = args->get_Source(&source);
@@ -1605,6 +1718,13 @@ void handle_web_message(ICoreWebView2WebMessageReceivedEventArgs* args) {
             publish_game_status();
         } else if (type == "controller_refresh") {
             publish_controller_status();
+        } else if (type == "controller_tab") {
+            const bool open = request.contains("open") && request["open"].is_boolean() && request["open"].get<bool>();
+            watch_controller_buttons(open);
+            if (open) publish_controller_status();
+        } else if (type == "controller_connect" || type == "controller_disconnect") {
+            if (!request.contains("id") || !request["id"].is_string() || g_controller_busy) return;
+            switch_controller(app::utf8_to_wide(request["id"].get<std::string>()), type == "controller_connect");
         } else if (type == "overlay_enable") {
             if (!request.contains("enabled") || !request["enabled"].is_boolean()) {
                 set_status(L"The overlay setting was invalid.", true);
@@ -1719,15 +1839,24 @@ void handle_web_message(ICoreWebView2WebMessageReceivedEventArgs* args) {
             }
             app::ControllerDeadzoneSettings settings{
                 values["left"].get<double>(),
-                values["right"].get<double>()
+                values["right"].get<double>(),
+                values.contains("enabled") && values["enabled"].is_boolean() ? values["enabled"].get<bool>() : g_controller_deadzones.enabled
             };
             std::string error;
             if (!app::save_controller_deadzones(settings, error)) {
                 set_status(L"Could not save controller deadzone settings: " + app::utf8_to_wide(error), true);
                 return;
             }
+            const auto change = game_deadzones::change_for(settings.left, settings.right, settings.enabled,
+                game_deadzones::Change{g_controller_deadzones.left, g_controller_deadzones.right});
             g_controller_deadzones = settings;
-            publish_state();
+            if (!game_deadzones::apply(game_deadzones::input_file(), app::app_dir() / L"TAInput-original.ini", change, error)) {
+                set_status(L"Deadzones saved here, but not in Rocket League: " + app::utf8_to_wide(error), true);
+                return;
+            }
+            set_status(settings.enabled
+                ? L"Deadzones saved for Rocket League. They apply the next time the game starts."
+                : L"Deadzones are off. From its next start, Rocket League uses its own setting.");
         } else if (type == "name_changed") {
             save_current_name(name, true);
         } else if (type == "play") {
@@ -1976,6 +2105,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
                                   " (current v" + std::string(RLNAME_STUDIO_VERSION) + ").");
         } else if (!g_update_info.error.empty()) {
             app::log_line("WARN", "Update check failed: " + g_update_info.error);
+            if (g_update_retries_left > 0 && SetTimer(window, kUpdateRetryTimer, kUpdateRetryMs, nullptr) != 0) --g_update_retries_left;
         } else {
             app::log_line("INFO", "Update check: up to date (v" + std::string(RLNAME_STUDIO_VERSION) + ").");
         }
@@ -1993,6 +2123,22 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         } else {
             publish_state();
         }
+        return 0;
+    }
+    case WM_INPUT:
+        note_controller_input(reinterpret_cast<HRAWINPUT>(lparam));
+        return DefWindowProcW(window, message, wparam, lparam);
+    case WM_DEVICECHANGE: // Several of these arrive for each controller that comes or goes.
+        if (g_controller_tab_open) SetTimer(window, kControllerListTimer, 400, nullptr);
+        return TRUE;
+    case kControllerActionMessage: {
+        const std::unique_ptr<std::string> error(reinterpret_cast<std::string*>(lparam));
+        if (g_controller_thread.joinable()) g_controller_thread.join();
+        g_controller_busy = false;
+        if (!error->empty()) set_status(app::utf8_to_wide(*error), true);
+        else set_status(wparam ? L"Controller connected." : L"Controller disconnected.");
+        app::log_line("INFO", error->empty() ? (wparam ? "A controller was connected." : "A controller was disconnected.") : "Controller change failed: " + *error);
+        publish_controller_status();
         return 0;
     }
     case kRestartCompleteMessage: {
@@ -2017,6 +2163,16 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     case WM_TIMER:
         if (wparam == kGameWatchTimer) {
             watch_for_game_exit();
+            return 0;
+        }
+        if (wparam == kUpdateRetryTimer) {
+            KillTimer(window, kUpdateRetryTimer);
+            start_update_check(false);
+            return 0;
+        }
+        if (wparam == kControllerListTimer) {
+            KillTimer(window, kControllerListTimer);
+            publish_controller_status();
             return 0;
         }
         if (wparam == kStopAfterNameTimer) {
@@ -2108,6 +2264,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         return 0;
     }
     case WM_DESTROY:
+        if (g_controller_thread.joinable()) g_controller_thread.join();
         remove_tray_icon();
         if (g_overlay_enabled) {
             UnregisterHotKey(window, kOverlayHotkeyId);
@@ -2142,6 +2299,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     // Elevated network-cut helper: does its job and exits before any UI or single-instance check.
     if (int helper_exit = 0; net_blip::run_helper_if_requested(GetCommandLineW(), helper_exit)) return helper_exit;
+    if (int helper_exit = 0; game_controllers::run_helper_if_requested(GetCommandLineW(), helper_exit)) return helper_exit;
     // Windowless copy that puts the Windows proxy back if the app crashes while it is in use.
     if (proxy_guard::run_if_requested(GetCommandLineW())) return 0;
     const HRESULT com_result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

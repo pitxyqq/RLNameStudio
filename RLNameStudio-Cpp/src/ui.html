@@ -137,6 +137,26 @@
     .stick-panel { padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255,255,255,.025); }
     .stick-panel > strong { display: block; margin-bottom: 10px; color: #dbe2ff; font-size: 11px; }
     .stick-pad { position: relative; width: min(100%, 190px); aspect-ratio: 1; margin: 0 auto 10px; overflow: hidden; border: 1px solid rgba(180,195,255,.19); border-radius: 50%; background: radial-gradient(circle, rgba(255,255,255,.05) 0 1px, transparent 2px), linear-gradient(90deg, transparent 49.5%, rgba(180,195,255,.18) 50%, transparent 50.5%), linear-gradient(transparent 49.5%, rgba(180,195,255,.18) 50%, transparent 50.5%), rgba(6,9,17,.5); }
+    .device-list { margin: 14px 0; }
+    .device-list > small { display: block; margin-top: 8px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+    .device-row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; margin-top: 8px; border: 1px solid rgba(180,195,255,.16); border-radius: 12px; transition: border-color .2s, background .2s; }
+    .device-row.pressed { border-color: var(--cyan); background: rgba(104,227,222,.14); }
+    .device-row .device-text { flex: 1; min-width: 0; }
+    .device-row strong { display: block; font-size: 13px; }
+    .device-row small { color: var(--muted); font-size: 11px; }
+    .device-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: rgba(180,195,255,.35); }
+    .device-row.connected .device-dot { background: #7ff0c0; }
+    .controller-view + .controller-view { margin-top: 26px; }
+    .controller-view h4 { margin: 0 0 10px; font-size: 14px; }
+    .drift-fix { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 14px 0; }
+    #deadzones-enabled[aria-pressed="true"] { border-color: rgba(127,240,192,.6); color: #7ff0c0; }
+    .deadzones-off .deadzone-radius { display: none; }
+    .deadzones-off .stick-panel input[type="range"], .deadzones-off .controller-value { opacity: .45; }
+    .drift-fix small { flex: 1 1 260px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+    .stick-panel .stick-state { display: block; margin-bottom: 4px; text-align: center; font-size: 12px; color: var(--muted); }
+    .stick-panel .stick-state.still { color: #7ff0c0; }
+    .stick-panel .stick-state.drifting { color: #ffc27a; }
+    .stick-panel .stick-raw { opacity: .7; }
     .deadzone-radius { position: absolute; top: 50%; left: 50%; width: 9%; aspect-ratio: 1; border: 1px dashed rgba(104,227,222,.78); border-radius: 50%; background: rgba(104,227,222,.07); transform: translate(-50%, -50%); pointer-events: none; }
     .stick-pad .stick-dot { position: absolute; top: 50%; left: 50%; width: 12px; height: 12px; border: 2px solid #fff; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 12px var(--cyan); transform: translate(-50%, -50%); }
     .stick-panel small, .controller-control small { display: block; color: var(--muted); font-size: 10px; text-align: center; font-variant-numeric: tabular-nums; }
@@ -475,42 +495,55 @@
     <section id="panel-controller" role="tabpanel" aria-labelledby="tab-controller" aria-hidden="true" inert>
       <article class="card controller-card">
         <div class="controller-card-head">
-        <div><h3>Controller check</h3><p>Check supported controllers and preview separate stick deadzones right here in the spoofer.</p></div>
+        <div><h3>Controller check</h3><p>Test your controller and set a separate deadzone for each stick in Rocket League.</p></div>
           <span id="gamepad-status" class="preview-badge">Searching for controllers…</span>
+        </div>
+        <div class="device-list" aria-live="polite">
+          <div id="device-rows"></div>
+          <small id="device-hint"></small>
         </div>
         <div class="controller-setup">
           <div class="controller-control">
-            <label for="controller-select">Controller input</label>
+            <label for="controller-select">Controller 1</label>
             <select id="controller-select">
               <option value="auto">Automatically detected controller</option>
             </select>
           </div>
           <div class="controller-actions">
-            <button id="pair-controller" class="button">Pair / connect Bluetooth controller</button>
+            <button id="pair-controller" class="button">Pair a new Bluetooth controller</button>
             <button id="detect-controller" class="button primary">Refresh detection</button>
           </div>
         </div>
         <p id="controller-help" class="controller-note">Connect the controller, then press a button once so Windows/WebView can expose its inputs. Xbox-compatible controllers are detected natively; other controllers may appear through browser gamepad support.</p>
+        <div class="drift-fix">
+          <button id="fix-drift" class="button primary" disabled>Fix stick drift</button>
+          <button id="deadzones-enabled" class="button" type="button" aria-pressed="true">Deadzones: On</button>
+          <small id="fix-drift-status" role="status">Let go of both sticks, then press the button. It measures the drift for 3 seconds and sets the deadzones for you.</small>
+        </div>
+        <div id="controller-view" class="controller-view">
+        <h4 id="controller-heading" hidden>Controller 1</h4>
         <div class="stick-grid">
           <div class="stick-panel">
             <strong>Left stick</strong>
             <div class="stick-pad"><span id="left-deadzone-radius" class="deadzone-radius"></span><span id="left-stick-dot" class="stick-dot"></span></div>
-            <small id="left-stick-value">Raw X 0.00 &nbsp; Y 0.00</small>
+            <strong id="left-stick-state" class="stick-state">No controller</strong>
+            <small id="left-filtered-value">X 0.00 &nbsp; Y 0.00</small>
             <div class="controller-control">
-              <label for="left-stick-deadzone">Deadzone <span id="left-stick-deadzone-value" class="controller-value">0.10</span></label>
-              <input id="left-stick-deadzone" type="range" min="0" max="30" value="10">
+              <label for="left-stick-deadzone">Deadzone <span id="left-stick-deadzone-value" class="controller-value">0.00</span></label>
+              <input id="left-stick-deadzone" type="range" min="0" max="30" value="0">
             </div>
-            <small id="left-filtered-value">Filtered X 0.00 &nbsp; Y 0.00</small>
+            <small id="left-stick-value" class="stick-raw">Before the deadzone: X 0.00 &nbsp; Y 0.00</small>
           </div>
           <div class="stick-panel">
             <strong>Right stick</strong>
             <div class="stick-pad"><span id="right-deadzone-radius" class="deadzone-radius"></span><span id="right-stick-dot" class="stick-dot"></span></div>
-            <small id="right-stick-value">Raw X 0.00 &nbsp; Y 0.00</small>
+            <strong id="right-stick-state" class="stick-state">No controller</strong>
+            <small id="right-filtered-value">X 0.00 &nbsp; Y 0.00</small>
             <div class="controller-control">
-              <label for="right-stick-deadzone">Deadzone <span id="right-stick-deadzone-value" class="controller-value">0.10</span></label>
-              <input id="right-stick-deadzone" type="range" min="0" max="30" value="10">
+              <label for="right-stick-deadzone">Deadzone <span id="right-stick-deadzone-value" class="controller-value">0.00</span></label>
+              <input id="right-stick-deadzone" type="range" min="0" max="30" value="0">
             </div>
-            <small id="right-filtered-value">Filtered X 0.00 &nbsp; Y 0.00</small>
+            <small id="right-stick-value" class="stick-raw">Before the deadzone: X 0.00 &nbsp; Y 0.00</small>
           </div>
         </div>
         <div class="controller-inputs" aria-label="Controller buttons">
@@ -541,7 +574,8 @@
             <div class="trigger-track"><div id="right-trigger-fill" class="trigger-fill"></div></div>
           </div>
         </div>
-        <p class="controller-note">These filters persist on this PC and affect this visualizer only—not Rocket League or other apps. System-wide filtering needs a separate virtual-controller/filter driver.</p>
+        </div>
+        <p class="controller-note">The deadzones are used here and in Rocket League. Use the smallest one that keeps the stick still, because a large deadzone makes small movements harder. With two controllers, both use the same deadzones. Restart Rocket League after a change. At 0.00, the stick uses the deadzone set inside the game. Other apps are not affected.</p>
       </article>
     </section>
     </div>
@@ -566,7 +600,7 @@
     const tabIds = ['tab-name', 'tab-profiles', 'tab-experiments', 'tab-controller'];
     const panels = panelNames.map(name => document.getElementById(`panel-${name}`));
     let currentPanel = 0;
-    let state = { displayName: '', nameTag: '', nameTagEnabled: false, controllerDeadzones: { left: 0.1, right: 0.1 }, proxyDisplayName: '', profiles: [], selectedProfile: '', active: false, busy: false, restartRestoresProxy: true, overlayEnabled: false, overlayHotkeyLabel: 'Home', version: '', update: {} };
+    let state = { displayName: '', nameTag: '', nameTagEnabled: false, controllerDeadzones: { left: 0, right: 0, enabled: true }, proxyDisplayName: '', profiles: [], selectedProfile: '', active: false, busy: false, restartRestoresProxy: true, overlayEnabled: false, overlayHotkeyLabel: 'Home', version: '', update: {} };
     let saveTimer;
     let nameTagSaveTimer;
     let controllerDeadzoneSaveTimer;
@@ -575,7 +609,9 @@
     let nativeControllers = [];
     let browserControllers = [];
     let renderControllerStatus = () => {};
+    let showControllerPress = () => {};
     let updateControllerDeadzoneValues = () => {};
+    let deadzonesEnabled = true;
     let gameLaunchPending = false;
     let gameLaunchTimeout;
     let capturingOverlayHotkey = false;
@@ -612,30 +648,94 @@
         right: document.getElementById('right-stick-deadzone')
       };
       const controllerSelect = document.getElementById('controller-select');
-      const fmt = value => (Number(value) || 0).toFixed(2);
+      const fmt = value => (Math.round((Number(value) || 0) * 100) / 100 || 0).toFixed(2);
       const filtered = (x, y, deadzone) => {
         const magnitude = Math.min(1, Math.hypot(x, y));
         if (magnitude <= deadzone || magnitude === 0) return [0, 0];
         const scale = (magnitude - deadzone) / ((1 - deadzone) * magnitude);
         return [x * scale, y * scale];
       };
-      function setStick(side, x, y) {
-        const deadzone = Number(deadzoneInputs[side].value) / 100;
+      // The second controller gets a copy of the first one's view, without the sliders both share.
+      const views = [document.getElementById('controller-view')];
+      views.push(views[0].cloneNode(true));
+      views[1].querySelectorAll('.controller-control').forEach(control => control.remove());
+      [views[1], ...views[1].querySelectorAll('[id]')].forEach(element => { element.id += '-2'; });
+      views[1].querySelector('h4').textContent = 'Controller 2';
+      views[1].querySelector('h4').hidden = false;
+      views[1].hidden = true;
+      views[0].after(views[1]);
+      const inView = (slot, id) => document.getElementById(slot ? `${id}-2` : id);
+      function setStick(slot, side, x, y) {
+        const deadzone = deadzonesEnabled ? Number(deadzoneInputs[side].value) / 100 : 0;
         const [filteredX, filteredY] = filtered(x, y, deadzone);
-        const dot = document.getElementById(`${side}-stick-dot`);
+        const dot = inView(slot, `${side}-stick-dot`);
         dot.style.left = `${50 + Math.max(-1, Math.min(1, filteredX)) * 45}%`;
         dot.style.top = `${50 - Math.max(-1, Math.min(1, filteredY)) * 45}%`;
-        document.getElementById(`${side}-deadzone-radius`).style.width = `${deadzone * 90}%`;
-        document.getElementById(`${side}-stick-value`).textContent = `Raw X ${fmt(x)}   Y ${fmt(y)}`;
-        document.getElementById(`${side}-filtered-value`).textContent =
-          `Filtered X ${fmt(filteredX)}   Y ${fmt(filteredY)}`;
+        inView(slot, `${side}-deadzone-radius`).style.width = `${deadzone * 90}%`;
+        inView(slot, `${side}-stick-value`).textContent = `Before the deadzone: X ${fmt(x)}   Y ${fmt(y)}`;
+        inView(slot, `${side}-filtered-value`).textContent = `X ${fmt(filteredX)}   Y ${fmt(filteredY)}`;
+        showStickState(slot, side, x, y, filteredX !== 0 || filteredY !== 0);
+      }
+      // A stick that is off centre but not being moved is drifting.
+      const rest = [0, 1].map(() => ({ left: { x: 0, y: 0, since: 0 }, right: { x: 0, y: 0, since: 0 } }));
+      function showStickState(slot, side, x, y, active) {
+        const now = performance.now();
+        const last = rest[slot][side];
+        const present = !!shown[slot];
+        if (Math.hypot(x - last.x, y - last.y) > 0.06) Object.assign(last, { x, y, since: now });
+        const drifting = active && Math.hypot(x, y) < 0.35 && now - last.since > 1000;
+        const element = inView(slot, `${side}-stick-state`);
+        element.textContent = !present ? 'No controller' : !active ? '✓ Still, no drift' : drifting ? 'Drifting' : 'Moving';
+        element.classList.toggle('still', present && !active);
+        element.classList.toggle('drifting', drifting);
+      }
+      let shown = []; // The one or two controllers on screen.
+      let driftTest = null;
+      const driftMs = 3000;
+      function driftMessage(text) { document.getElementById('fix-drift-status').textContent = text; }
+      function measureDrift() {
+        const button = document.getElementById('fix-drift');
+        button.disabled = !shown.length || !!driftTest;
+        if (!driftTest) return;
+        if (shown.map(controller => controller.id).join() !== driftTest.ids) {
+          driftTest = null;
+          driftMessage('A controller was connected or disconnected. Press the button again.');
+          return;
+        }
+        for (const side of ['left', 'right']) {
+          for (const controller of shown) {
+            driftTest[side] = Math.max(driftTest[side], Math.hypot(controller[`${side}X`], controller[`${side}Y`]));
+          }
+        }
+        if (Math.max(driftTest.left, driftTest.right) > 0.35) {
+          driftTest = null;
+          driftMessage('A stick was moved. Let go of all sticks and press the button again.');
+          return;
+        }
+        if (++driftTest.samples < 60 || performance.now() < driftTest.until) return;
+        const result = driftTest;
+        driftTest = null;
+        const parts = [];
+        let tooMuch = false;
+        for (const side of ['left', 'right']) {
+          const input = deadzoneInputs[side];
+          // A little more than the measured drift. A deadzone that is already large enough stays.
+          const needed = Math.ceil((result[side] + 0.03) * 100);
+          tooMuch ||= needed > Number(input.max);
+          input.value = String(Math.max(Number(input.value), Math.min(Number(input.max), Math.max(5, needed))));
+          parts.push(`${side} ${(Number(input.value) / 100).toFixed(2)}`);
+        }
+        deadzonesEnabled = true;
+        queueDeadzoneSave();
+        driftMessage(tooMuch
+          ? `Set to the highest deadzone (${parts.join(', ')}), but this controller drifts more than that. It may need cleaning or repair.`
+          : `Done: ${parts.join(', ')}. Restart Rocket League to use it there too.`);
       }
       function refreshOptions() {
         const selected = controllerSelect.value || 'auto';
         const options = [
           { id: 'auto', label: 'Automatically detected controller' },
-          ...nativeControllers,
-          ...browserControllers
+          ...connectedControllers()
         ];
         controllerSelect.replaceChildren();
         for (const controller of options) {
@@ -647,7 +747,9 @@
         controllerSelect.value = options.some(item => item.id === selected) ? selected : 'auto';
       }
       function connectedControllers() {
-        return [...nativeControllers, ...browserControllers];
+        // An Xbox controller shows up in both lists once a button was pressed; the browser's one is live.
+        const live = browserControllers.filter(controller => controller.xbox).length;
+        return [...browserControllers, ...nativeControllers.slice(live)];
       }
       function browserController(pad) {
         const buttonNames = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'Back', 'Start', 'LS', 'RS', 'DPadUp', 'DPadDown', 'DPadLeft', 'DPadRight'];
@@ -665,18 +767,19 @@
           buttons,
           leftTrigger: pad.buttons[6]?.value || 0,
           rightTrigger: pad.buttons[7]?.value || 0,
+          xbox: /xinput/i.test(pad.id),
           source: 'Browser'
         };
       }
-      function renderButtons(controller) {
+      function renderButtons(slot, controller) {
         const pressed = controller?.buttons || {};
-        document.querySelectorAll('[data-controller-button]').forEach(button => {
+        views[slot].querySelectorAll('[data-controller-button]').forEach(button => {
           button.classList.toggle('active', !!pressed[button.dataset.controllerButton]);
         });
         for (const side of ['left', 'right']) {
           const percent = Math.round(Math.max(0, Math.min(1, Number(controller?.[`${side}Trigger`]) || 0)) * 100);
-          document.getElementById(`${side}-trigger-fill`).style.width = `${percent}%`;
-          document.getElementById(`${side}-trigger-value`).textContent = `${percent}%`;
+          inView(slot, `${side}-trigger-fill`).style.width = `${percent}%`;
+          inView(slot, `${side}-trigger-value`).textContent = `${percent}%`;
         }
       }
       function renderController() {
@@ -685,23 +788,30 @@
         const selected = selection === 'auto'
           ? available[0]
           : available.find(controller => controller.id === selection);
+        const second = selected && available.find(controller => controller.id !== selected.id);
+        shown = [selected, second].filter(Boolean);
+        views[1].hidden = !second;
+        document.getElementById('controller-heading').hidden = !second;
+        measureDrift();
         const status = document.getElementById('gamepad-status');
         const help = document.getElementById('controller-help');
         if (!selected) {
           status.textContent = 'No controller detected';
           help.textContent = 'Connect a controller. For Bluetooth, pair it in Windows, then press a controller button here. Xbox-compatible controllers are detected directly by Windows XInput.';
-          setStick('left', 0, 0);
-          setStick('right', 0, 0);
-          renderButtons(null);
+          setStick(0, 'left', 0, 0);
+          setStick(0, 'right', 0, 0);
+          renderButtons(0, null);
           return;
         }
-        status.textContent = selected.label;
+        status.textContent = second ? '2 controllers connected' : selected.label;
         help.textContent = selected.source === 'Windows'
           ? 'Detected by Windows XInput. Stick input is read directly by the native app.'
           : 'Detected by the browser Gamepad API. Press any controller button if axes are hidden until user activation.';
-        setStick('left', selected.leftX, selected.leftY);
-        setStick('right', selected.rightX, selected.rightY);
-        renderButtons(selected);
+        shown.forEach((controller, slot) => {
+          setStick(slot, 'left', controller.leftX, controller.leftY);
+          setStick(slot, 'right', controller.rightX, controller.rightY);
+          renderButtons(slot, controller);
+        });
       }
       function syncBrowserControllers() {
         const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : [];
@@ -717,15 +827,19 @@
         requestAnimationFrame(poll);
       }
       function currentDeadzoneSettings() {
-        return Object.fromEntries(Object.entries(deadzoneInputs).map(([key, input]) => [
+        return { enabled: deadzonesEnabled, ...Object.fromEntries(Object.entries(deadzoneInputs).map(([key, input]) => [
           key,
           Number(input.value) / 100
-        ]));
+        ])) };
       }
       function updateDeadzoneLabels() {
+        const toggle = document.getElementById('deadzones-enabled');
+        toggle.setAttribute('aria-pressed', String(deadzonesEnabled));
+        toggle.textContent = deadzonesEnabled ? 'Deadzones: On' : 'Deadzones: Off';
+        document.getElementById('panel-controller').classList.toggle('deadzones-off', !deadzonesEnabled);
         for (const [key, input] of Object.entries(deadzoneInputs)) {
           document.getElementById(`${key}-stick-deadzone-value`).textContent =
-            (Number(input.value) / 100).toFixed(2);
+            Number(input.value) === 0 ? '0.00 · off here, in-game setting in Rocket League' : (Number(input.value) / 100).toFixed(2);
         }
         renderController();
       }
@@ -738,8 +852,63 @@
         }, 250);
       }
       Object.values(deadzoneInputs).forEach(input => input.addEventListener('input', queueDeadzoneSave));
+      document.getElementById('deadzones-enabled').addEventListener('click', () => {
+        deadzonesEnabled = !deadzonesEnabled;
+        queueDeadzoneSave();
+        driftMessage(deadzonesEnabled
+          ? 'Deadzones are on. Restart Rocket League to use them there too.'
+          : 'Deadzones are off, and your values are kept. Restart Rocket League to go back to its own setting.');
+      });
+      document.getElementById('fix-drift').addEventListener('click', () => {
+        if (!shown.length) return;
+        driftTest = { ids: shown.map(controller => controller.id).join(), left: 0, right: 0, samples: 0, until: performance.now() + driftMs };
+        driftMessage('Measuring… keep your fingers off the sticks.');
+      });
       controllerSelect.addEventListener('change', renderController);
-      renderControllerStatus = controllers => {
+      function renderDevices(devices, busy) {
+        const rows = document.getElementById('device-rows');
+        rows.replaceChildren(...devices.map(device => {
+          const row = document.createElement('div');
+          row.className = `device-row ${device.state}`;
+          row.dataset.inputId = device.inputId.toUpperCase();
+          const dot = document.createElement('span');
+          dot.className = 'device-dot';
+          const text = document.createElement('div');
+          text.className = 'device-text';
+          const name = document.createElement('strong');
+          name.textContent = device.name;
+          const detail = document.createElement('small');
+          const link = device.bluetooth ? `Bluetooth ${device.tag}` : 'USB';
+          detail.textContent = `${link} · ${device.state === 'connected' ? 'Connected' : device.state === 'off' ? 'Off. Press its PS or Xbox button to connect' : 'Disconnected'}`;
+          text.append(name, detail);
+          row.append(dot, text);
+          if (device.state !== 'off') {
+            const connected = device.state === 'connected';
+            const button = document.createElement('button');
+            button.className = 'button';
+            button.type = 'button';
+            button.textContent = connected ? 'Disconnect' : 'Connect';
+            button.setAttribute('aria-label', `${button.textContent} ${device.name}, ${link}`);
+            button.disabled = busy;
+            button.addEventListener('click', () => send(connected ? 'controller_disconnect' : 'controller_connect', { id: device.id }));
+            row.append(button);
+          }
+          return row;
+        }));
+        const connected = devices.filter(device => device.state === 'connected').length;
+        document.getElementById('device-hint').textContent = !devices.length
+          ? 'No controllers found. Plug one in, or pair one over Bluetooth.'
+          : connected > 1 ? 'Press a button on a controller to see which one it is. For USB, Windows asks for permission to disconnect.'
+          : 'A Bluetooth controller switches off but stays paired. For USB, Windows asks for permission.';
+      }
+      showControllerPress = inputId => {
+        const row = [...document.querySelectorAll('.device-row')].find(item => item.dataset.inputId === inputId.toUpperCase());
+        if (!row) return;
+        row.classList.add('pressed');
+        setTimeout(() => row.classList.remove('pressed'), 700);
+      };
+      renderControllerStatus = (controllers, devices, busy) => {
+        renderDevices(devices, busy);
         nativeControllers = controllers.map(controller => ({ ...controller, source: 'Windows' }));
         refreshOptions();
         renderController();
@@ -826,6 +995,7 @@
       if (nextPanel === currentPanel) return;
 
       currentPanel = nextPanel;
+      send('controller_tab', { open: name === 'controller' });
       tabIds.forEach((id, index) => {
         document.getElementById(id).setAttribute('aria-selected', String(index === nextPanel));
       });
@@ -958,6 +1128,7 @@
       }
       setNameTagEnabled(!!state.nameTagEnabled);
       const deadzones = state.controllerDeadzones || {};
+      deadzonesEnabled = deadzones.enabled !== false;
       for (const key of ['left', 'right']) {
         const inputId = `${key}-stick-deadzone`;
         const input = document.getElementById(inputId);
@@ -985,8 +1156,11 @@
       }
       const checkUpdates = document.getElementById('check-updates');
       checkUpdates.disabled = !!update.checking;
-      checkUpdates.textContent = update.checking ? 'Checking…' : 'Check for updates';
-      checkUpdates.title = update.error || '';
+      checkUpdates.textContent = update.checking ? 'Checking for updates…'
+        : update.available ? `Update available: v${updateVersion}`
+        : update.error ? 'Update check failed. Try again'
+        : updateVersion ? '✓ Up to date' : 'Check for updates';
+      checkUpdates.title = update.error || 'Checked at every start. Click to check again.';
       document.getElementById('status-pill').classList.toggle('active', !!state.active);
       document.getElementById('status-label').textContent = state.busy
         ? state.restartRestoresProxy ? 'Restoring & restarting…' : 'Starting Rocket League…'
@@ -1174,7 +1348,9 @@
         applyGameStatus(state);
         renderServedStatus();
       } else if (event.data && event.data.type === 'controller_status') {
-        renderControllerStatus(event.data.controllers || []);
+        renderControllerStatus(event.data.controllers || [], event.data.devices || [], !!event.data.busy);
+      } else if (event.data && event.data.type === 'controller_pressed') {
+        showControllerPress(String(event.data.inputId || ''));
       }
     });
     initializeControllerTest();

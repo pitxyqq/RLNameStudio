@@ -16,6 +16,7 @@ A Windows-native C++/Win32 app for setting a custom Rocket League display name t
 - Windows proxy settings are borrowed only while starting/restarting the game, then restored.
 - Saved name configurations, an optional name tag, and a live "last sent to the game" panel.
 - Overlay hotkey, controller input viewer, local logs, and an experiments/status tab.
+- **Controllers:** set a separate deadzone for each stick that Rocket League really uses, fix stick drift with one button, see two controllers at the same time, and disconnect or connect them.
 - **Update checks:** on launch, the app compares its built-in version with the latest GitHub Release and shows an update banner with release notes and a download link. The footer also has a manual **Check for updates** button. The app never silently replaces its own executable.
 - Builds as one portable EXE with statically linked OpenSSL.
 

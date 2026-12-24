@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 cmake_policy(SET CMP0091 NEW)
-project(RLNameStudioCpp VERSION 2.4.0 LANGUAGES CXX)
+project(RLNameStudioCpp VERSION 2.5.0 LANGUAGES CXX)
 
 if(NOT WIN32)
   message(FATAL_ERROR "RL Name Studio C++ is a Windows-only application. Build it on Windows with Visual Studio 2022/2026 and vcpkg.")
@@ -48,6 +48,8 @@ add_executable(RLNameStudio WIN32
   src/store_launcher.cpp
   src/profile_rewrite.cpp
   src/proxy_guard.cpp
+  src/game_deadzones.cpp
+  src/game_controllers.cpp
   src/update_checker.cpp
 )
 
@@ -56,7 +58,7 @@ target_include_directories(RLNameStudio PRIVATE src)
 target_compile_definitions(RLNameStudio PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 RLNAME_STUDIO_VERSION="${PROJECT_VERSION}")
 target_link_libraries(RLNameStudio PRIVATE
   OpenSSL::SSL OpenSSL::Crypto nlohmann_json::nlohmann_json unofficial::webview2::webview2
-  ws2_32 iphlpapi crypt32 advapi32 wininet winhttp user32 gdi32 shell32 ole32 wintrust comdlg32 xinput
+  ws2_32 iphlpapi crypt32 advapi32 wininet winhttp user32 gdi32 shell32 ole32 wintrust comdlg32 xinput cfgmgr32 bthprops hid
 )
 
 if(MSVC)

@@ -2,6 +2,8 @@
 // They never change the real proxy settings, install a certificate, or contact Epic.
 #include "app_util.h"
 #include "cert_manager.h"
+#include "game_controllers.h"
+#include "game_deadzones.h"
 #include "profile_rewrite.h"
 #include "proxy_guard.h"
 #include "proxy_server.h"
@@ -310,6 +312,77 @@ void test_guard() {
     check(real_settings() == real_before, "the real Windows settings did not change");
 }
 
+// ---- deadzones -----------------------------------------------------------------
+std::string file_text(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+void test_deadzones() {
+    using game_deadzones::edit;
+    const std::string head = "[Engine.PlayerInput]\r\nLookRightScale=300\r\n\r\n[TAGame.PlayerInput_TA]\r\nGamepadDeadzone=0.3\r\n"
+        "GamepadDeadzones=( Type=IPT_360, Key=XboxTypeS_RightTriggerAxis, DeadZone=0.1 )\r\n"
+        "GamepadDeadzones=( Type=IPT_PS4, Key=XboxTypeS_RightTriggerAxis, DeadZone=0.1 )\r\n";
+    const std::string tail = "\r\n[ProjectX.ControlPreset_X]\r\nPCBindings=( Action=\"SteerRight\", Key=\"D\" )\r\n";
+    const auto lines = [](const std::string& stick, const std::string& value) {
+        std::string out;
+        for (const char* type : {"IPT_360", "IPT_PS4"}) for (const char* axis : {"X", "Y"})
+            out += std::string("GamepadDeadzones=( Type=") + type + ", Key=XboxTypeS_" + stick + axis + ", DeadZone=" + value + " )\r\n";
+        return out;
+    };
+    std::string error;
+    const std::string original = head + tail;
+    const std::string right = edit(original, {std::nullopt, 0.3}, error);
+    check(error.empty() && right == head + lines("Right", "0.30") + tail, "the right stick gets its own deadzone, nothing else changes");
+    check(edit(right, {std::nullopt, 0.3}, error) == right, "saving again changes nothing");
+    check(edit(right, {std::nullopt, 0.05}, error) == head + lines("Right", "0.05") + tail, "a new value replaces the old one");
+    check(edit(right, {0.12, std::nullopt}, error) == head + lines("Right", "0.30") + lines("Left", "0.12") + tail, "the sticks are separate");
+    check(edit(right, {std::nullopt, 0.0}, error) == original, "0 gives the stick back to the game");
+    check(edit(right, {}, error) == right, "an unused stick is left alone");
+    using game_deadzones::change_for;
+    const auto off = change_for(0.0, 0.3, false, std::nullopt), on = change_for(0.0, 0.3, true, std::nullopt);
+    check(edit(right, off, error) == original, "switched off, the game goes back to its own setting");
+    check(edit(original, on, error) == right, "switched on again, the value returns");
+    check(!on.left && !change_for(0.0, 0.0, true, std::nullopt).right, "a stick that was never set is not touched");
+    check(change_for(0.0, 0.0, true, game_deadzones::Change{0.0, 0.3}).right == 0.0, "moving a slider to 0 removes the setting");
+    std::string spaced = "[tagame.playerinput_ta]\nGamepadDeadzones=(Type=IPT_PS4,Key=xboxtypes_rightx,DeadZone=0.9)";
+    check(edit(spaced, {std::nullopt, 0.0}, error) == "[tagame.playerinput_ta]\n", "spacing and capitals do not matter");
+    check(edit("[Engine.PlayerInput]\r\n", {std::nullopt, 0.3}, error).empty() && !error.empty(), "a file without the section is refused");
+    check(edit(original, {std::nullopt, 1.5}, error).empty() && !error.empty(), "an impossible value is refused");
+
+    const auto file = g_dir / "TAInput.ini", backup = g_dir / "backup.ini";
+    check(!game_deadzones::apply(file, backup, {std::nullopt, 0.3}, error) && !std::filesystem::exists(file), "a missing file is not created");
+    std::ofstream(file, std::ios::binary) << original;
+    check(game_deadzones::apply(file, backup, {std::nullopt, 0.3}, error) && file_text(file) == right, "the file is updated");
+    check(game_deadzones::apply(file, backup, {std::nullopt, 0.1}, error) && file_text(backup) == original, "the backup stays the original");
+    check(game_deadzones::apply(file, backup, {std::nullopt, 0.0}, error) && file_text(file) == original, "and it can be undone");
+    SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_READONLY);
+    const bool refused = !game_deadzones::apply(file, backup, {std::nullopt, 0.3}, error);
+    check(refused && !error.empty() && file_text(file) == original, "a read-only file is respected");
+    SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_NORMAL);
+    check(std::distance(std::filesystem::directory_iterator(g_dir), {}) == 2, "no temporary files are left");
+}
+
+// ---- controllers ----------------------------------------------------------------
+void test_controllers() {
+    using namespace game_controllers;
+    check(bluetooth_address(L"BTHENUM\\{00001124-0000-1000-8000-00805F9B34FB}_VID&0002054C_PID&09CC\\8&1A2B3C&0&0123456789AB_C00000000") == L"0123456789AB", "address of a connected Bluetooth controller");
+    check(bluetooth_address(L"bthenum\\dev_0123456789ab\\8&1a2b3c&0&bluetoothdevice_0123456789ab") == L"0123456789AB", "address of a Bluetooth device");
+    check(bluetooth_address(L"BTHLEDEVICE\\{00001812-0000-1000-8000-00805F9B34FB}_DEV_VID&02045E_PID&0B13_REV&0509_0123456789AB\\9&1&0&001C") == L"0123456789AB", "address of a Bluetooth LE controller");
+    check(bluetooth_address(L"USB\\VID_054C&PID_09CC\\5&123&0&1").empty() && bluetooth_address(L"BTHENUM\\X").empty() && bluetooth_address(L"").empty(), "USB and odd ids have no address");
+    check(device_id_from_path(L"\\\\?\\HID#VID_054C&PID_09CC&MI_03#8&1&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}") == L"HID\\VID_054C&PID_09CC&MI_03\\8&1&0&0000", "input is matched to its device");
+    check(device_id_from_path(L"nonsense").empty(), "an odd path is ignored");
+    check(controller_name(L"HID\\{00001124-0000-1000-8000-00805F9B34FB}_VID&0002054C_PID&09CC\\1", "Wireless Controller") == "PlayStation 4 controller" &&
+          controller_name(L"HID\\VID_054C&PID_0CE6&MI_03\\1", "x") == "PlayStation 5 controller" && controller_name(L"HID\\VID_1234&PID_0CE6\\1", "Pad") == "Pad", "names");
+    std::string error;
+    check(!disconnect(L"USB\\ROOT_HUB30\\4&1&0&0", nullptr, error) && !error.empty(), "only controllers can be disconnected");
+    check(!connect(L"bluetooth:000000000000", nullptr, error) && !error.empty(), "an unknown controller cannot be connected");
+    int code = 0;
+    check(run_helper_if_requested(L"app.exe --controller-off \"USB\\ROOT_HUB30\\4&1&0&0\"", code) && code != 0, "the elevated helper refuses other devices");
+    check(!run_helper_if_requested(L"app.exe", code) && !run_helper_if_requested(L"app.exe --controller-off", code), "a normal start is not a helper");
+    list(); // Must not fail on a PC without Bluetooth, such as the build server.
+}
+
 // ---- names --------------------------------------------------------------------
 void test_names() {
     const std::string me = "0123456789abcdef0123456789abcdef", friend_id = "fedcba9876543210fedcba9876543210";
@@ -506,8 +579,10 @@ int main(int argc, char** argv) {
     else if (group == "launcher") test_launcher();
     else if (group == "names") test_names();
     else if (group == "guard") test_guard();
+    else if (group == "deadzones") test_deadzones();
+    else if (group == "controllers") test_controllers();
     else if (group == "game-inspection") test_game_inspection();
-    else check(false, "usage: rlns_tests certificates|key-storage|settings|routing|privacy|launcher|names|guard|game-inspection");
+    else check(false, "usage: rlns_tests certificates|key-storage|settings|routing|privacy|launcher|names|guard|deadzones|controllers|game-inspection");
     std::error_code ignored;
     std::filesystem::remove_all(g_dir, ignored); // Created above, unique to this process.
     std::printf("failures: %d\n", g_failures);

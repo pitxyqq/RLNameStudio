@@ -268,6 +268,7 @@ ControllerDeadzoneSettings load_controller_deadzones() {
     };
     settings.left = read("left", settings.left);
     settings.right = read("right", settings.right);
+    if (stored.contains("enabled") && stored["enabled"].is_boolean()) settings.enabled = stored["enabled"].get<bool>();
     return settings;
 }
 
@@ -283,7 +284,8 @@ bool save_controller_deadzones(const ControllerDeadzoneSettings& settings, std::
     if (!error.empty()) return false;
     value["controller_deadzones"] = {
         {"left", settings.left},
-        {"right", settings.right}
+        {"right", settings.right},
+        {"enabled", settings.enabled}
     };
     return write_config(value, error);
 }
