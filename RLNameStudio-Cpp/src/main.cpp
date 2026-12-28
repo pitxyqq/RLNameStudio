@@ -2,6 +2,7 @@
 #include "cert_manager.h"
 #include "game_controllers.h"
 #include "game_deadzones.h"
+#include "game_library.h"
 #include "proxy_guard.h"
 #include "proxy_server.h"
 #include "resource.h"
@@ -64,6 +65,7 @@ std::string g_display_name;
 std::string g_selected_profile;
 app::NameTagSettings g_name_tag;
 bool g_stop_after_name = false; // Optional: stop the proxy once the name has been applied.
+game_library::Store g_game_store = game_library::Store::automatic;
 std::uint64_t g_stop_after_count = 0;
 ULONGLONG g_stop_after_quiet_since = 0;
 app::ControllerDeadzoneSettings g_controller_deadzones;
@@ -390,6 +392,7 @@ void publish_state() {
         {"nameTag", g_name_tag.value},
         {"nameTagEnabled", g_name_tag.enabled},
         {"stopAfterName", g_stop_after_name},
+        {"gameStore", game_library::store_text(g_game_store)},
         {"controllerDeadzones", {
             {"left", g_controller_deadzones.left},
             {"right", g_controller_deadzones.right},
@@ -1159,183 +1162,10 @@ bool find_game_processes(std::vector<GameProcess>& processes, std::string& error
     return true;
 }
 
-std::wstring lowercase(std::wstring value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
-    return value;
-}
-
-std::filesystem::path environment_folder(const wchar_t* name) {
-    wchar_t* value = nullptr;
-    size_t length = 0;
-    if (_wdupenv_s(&value, &length, name) != 0 || !value) return {};
-    std::filesystem::path out(value);
-    free(value);
-    return out;
-}
-
-struct EpicInstall {
-    std::filesystem::path dir;
-    std::string catalog_namespace;
-    std::string catalog_item_id;
-    std::string app_name;
-};
-
-bool rocket_league_files_present(const std::filesystem::path& dir) {
-    std::error_code ec;
-    return !dir.empty() && std::filesystem::exists(dir / L"Binaries" / L"Win64" / L"RocketLeague.exe", ec) && !ec;
-}
-
-// Current Epic Games Launcher (per-user, com.epicgames.eglv2): installations.jsonl is an
-// append-only journal; the last record per installationId wins and {"deleted": true} removes it.
-bool find_epic_install_v2(EpicInstall& out) {
-    const auto local = environment_folder(L"LOCALAPPDATA");
-    if (local.empty()) return false;
-    std::ifstream input(local / L"com.epicgames.eglv2" / L"installations.jsonl", std::ios::binary);
-    if (!input) return false;
-    std::vector<std::pair<std::string, nlohmann::json>> latest;
-    std::string line;
-    while (std::getline(input, line)) {
-        if (line.empty() || line == "\r") continue;
-        try {
-            auto record = nlohmann::json::parse(line);
-            if (!record.is_object() || !record.contains("installationId") || !record["installationId"].is_string()) continue;
-            const auto id = record["installationId"].get<std::string>();
-            auto found = std::find_if(latest.begin(), latest.end(), [&](const auto& item) { return item.first == id; });
-            if (found == latest.end()) latest.emplace_back(id, std::move(record));
-            else found->second = std::move(record);
-        } catch (const std::exception&) {
-            // A torn final line while the launcher writes is expected; skip it.
-        }
-    }
-    for (const auto& [id, record] : latest) {
-        if (record.value("deleted", false)) continue;
-        if (record.value("artifactId", std::string()) != "Sugar") continue;
-        if (record.value("platform", std::string("Windows")) != "Windows") continue;
-        const std::filesystem::path dir(app::utf8_to_wide(record.value("dir", std::string())));
-        if (!rocket_league_files_present(dir)) continue;
-        out = {dir, record.value("namespace", std::string()), record.value("itemId", std::string()), "Sugar"};
-        return true;
-    }
-    return false;
-}
-
-// Older machine-wide Epic Games Launcher: ProgramData\Epic\EpicGamesLauncher\Data\Manifests\*.item.
-bool find_epic_install_legacy(EpicInstall& out) {
-    const auto program_data = environment_folder(L"PROGRAMDATA");
-    if (program_data.empty()) return false;
-    const auto manifests = program_data / L"Epic" / L"EpicGamesLauncher" / L"Data" / L"Manifests";
-    std::error_code ec;
-    if (!std::filesystem::exists(manifests, ec) || ec) return false;
-    for (std::filesystem::directory_iterator it(manifests, ec), end; !ec && it != end; it.increment(ec)) {
-        if (!it->is_regular_file(ec) || it->path().extension() != L".item") continue;
-        try {
-            std::ifstream input(it->path(), std::ios::binary);
-            if (!input) continue;
-            const auto manifest = nlohmann::json::parse(input);
-            if (manifest.value("AppName", std::string()) != "Sugar") continue;
-            out = {std::filesystem::path(app::utf8_to_wide(manifest.value("InstallLocation", std::string()))),
-                   manifest.value("CatalogNamespace", std::string()),
-                   manifest.value("CatalogItemId", std::string()), "Sugar"};
-            return true;
-        } catch (const std::exception& exception) {
-            app::log_line("WARN", "Could not read an Epic Games manifest: " + std::string(exception.what()));
-        }
-    }
-    return false;
-}
-
-bool epic_protocol_registered() {
-    HKEY key = nullptr;
-    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, L"com.epicgames.launcher\\shell\\open\\command", 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) return false;
-    RegCloseKey(key);
-    return true;
-}
-
-// The launch must go through the Epic Games Launcher: it supplies the login and starts Easy
-// Anti-Cheat. Starting RocketLeague.exe directly would skip both.
-std::wstring epic_launch_uri(const EpicInstall& install) {
-    if (!install.catalog_namespace.empty() && !install.catalog_item_id.empty()) {
-        return L"com.epicgames.launcher://apps/" + app::utf8_to_wide(install.catalog_namespace) + L"%3A" +
-               app::utf8_to_wide(install.catalog_item_id) + L"%3A" + app::utf8_to_wide(install.app_name) +
-               L"?action=launch&silent=true";
-    }
-    return L"com.epicgames.launcher://apps/Sugar?action=launch&silent=true";
-}
-
-bool epic_rocket_league_uri(std::wstring& uri, std::string& error) {
-    EpicInstall install;
-    if (find_epic_install_v2(install) || find_epic_install_legacy(install)) {
-        uri = epic_launch_uri(install);
-        app::log_line("INFO", "Found Epic Games Rocket League at " + app::wide_to_utf8(install.dir.wstring()) + ".");
-        error.clear();
-        return true;
-    }
-    error = epic_protocol_registered()
-        ? "The Epic Games Launcher is installed, but its install records do not list Rocket League."
-        : "Rocket League is not installed through Epic Games on this PC.";
-    return false;
-}
-
-bool steam_rocket_league_installed(std::wstring& uri) {
-    HKEY key = nullptr;
-    LONG result = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", 0, KEY_QUERY_VALUE, &key);
-    if (result != ERROR_SUCCESS) return false;
-    wchar_t steam_path[MAX_PATH]{};
-    DWORD bytes = sizeof(steam_path);
-    DWORD type = 0;
-    result = RegQueryValueExW(key, L"SteamPath", nullptr, &type, reinterpret_cast<BYTE*>(steam_path), &bytes);
-    RegCloseKey(key);
-    if (result != ERROR_SUCCESS || type != REG_SZ || steam_path[0] == L'\0') return false;
-    const auto root = std::filesystem::path(steam_path);
-    std::error_code ec;
-    std::vector<std::filesystem::path> libraries{root};
-    std::ifstream library_file(root / L"steamapps" / L"libraryfolders.vdf", std::ios::binary);
-    if (library_file) {
-        const std::string contents((std::istreambuf_iterator<char>(library_file)), std::istreambuf_iterator<char>());
-        const std::regex library_path(R"REGEX("path"\s*"([^"]+)")REGEX");
-        for (std::sregex_iterator it(contents.begin(), contents.end(), library_path), end; it != end; ++it) {
-            std::string path = (*it)[1].str();
-            for (size_t slash = 0; (slash = path.find("\\\\", slash)) != std::string::npos; ) path.replace(slash, 2, "\\");
-            const std::filesystem::path library(app::utf8_to_wide(path));
-            if (!library.empty()) libraries.push_back(library);
-        }
-    }
-    bool installed = false;
-    for (const auto& library : libraries) {
-        ec.clear();
-        if (std::filesystem::exists(library / L"steamapps" / L"appmanifest_252950.acf", ec) && !ec) {
-            installed = true;
-            break;
-        }
-    }
-    if (!installed) return false;
-    uri = L"steam://rungameid/252950";
-    return true;
-}
-
 bool game_launch_uri(const std::vector<GameProcess>& processes, std::wstring& uri, std::string& error) {
-    for (const auto& process : processes) {
-        const std::wstring path = lowercase(process.image_path);
-        if (path.find(L"steamapps") != std::wstring::npos) {
-            uri = L"steam://rungameid/252950";
-            error.clear();
-            return true;
-        }
-    }
-    if (epic_rocket_league_uri(uri, error)) return true;
-    for (const auto& process : processes) {
-        const std::wstring path = lowercase(process.image_path);
-        if ((path.find(L"epic games") != std::wstring::npos || path.find(L"epicgames") != std::wstring::npos) && epic_protocol_registered()) {
-            uri = epic_launch_uri({});
-            error.clear();
-            return true;
-        }
-    }
-    if (steam_rocket_league_installed(uri)) {
-        error.clear();
-        return true;
-    }
-    return false;
+    std::vector<std::wstring> running;
+    for (const auto& process : processes) running.push_back(process.image_path);
+    return game_library::launch_uri(g_game_store, running, game_library::this_pc(), uri, error);
 }
 
 struct CloseRequest {
@@ -1532,7 +1362,7 @@ bool launch_game() {
     std::vector<GameProcess> no_running_processes;
     std::wstring uri;
     if (!game_launch_uri(no_running_processes, uri, error)) {
-        set_status(L"Could not find a supported Rocket League installation: " + app::utf8_to_wide(error), true);
+        set_status(app::utf8_to_wide(error), true);
         return false;
     }
     const bool armed = g_proxy && g_proxy->is_running();
@@ -1899,6 +1729,18 @@ void handle_web_message(ICoreWebView2WebMessageReceivedEventArgs* args) {
             set_status(enabled
                 ? L"From the next start, the proxy turns off about 10 seconds after your name is applied."
                 : L"The proxy stays on while you play and turns off when the game closes.");
+        } else if (type == "game_store") {
+            if (!request.contains("store") || !request["store"].is_string()) return;
+            const auto store = game_library::store_from_text(request["store"].get<std::string>());
+            std::string error;
+            if (!app::save_game_store(std::string(game_library::store_text(store)), error)) {
+                set_status(L"Could not save this choice: " + app::utf8_to_wide(error), true);
+                return;
+            }
+            g_game_store = store;
+            set_status(store == game_library::Store::epic ? L"Rocket League will be started from Epic Games."
+                : store == game_library::Store::steam ? L"Rocket League will be started from Steam."
+                : L"The app picks the version of Rocket League that is installed.");
         } else if (type == "profile_save") {
             save_profile(name);
         } else if (type == "profile_select") {
@@ -2345,6 +2187,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     g_selected_profile = app::load_selected_profile();
     g_name_tag = app::load_name_tag();
     g_stop_after_name = app::load_stop_after_name();
+    g_game_store = game_library::store_from_text(app::load_game_store());
     g_controller_deadzones = app::load_controller_deadzones();
     g_overlay_hotkey = app::load_overlay_hotkey();
     g_profiles = app::load_name_profiles();

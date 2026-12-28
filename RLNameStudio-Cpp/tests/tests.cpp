@@ -4,6 +4,7 @@
 #include "cert_manager.h"
 #include "game_controllers.h"
 #include "game_deadzones.h"
+#include "game_library.h"
 #include "profile_rewrite.h"
 #include "proxy_guard.h"
 #include "proxy_server.h"
@@ -40,6 +41,11 @@ void check(bool ok, const char* name) {
 namespace app {
 std::filesystem::path app_dir() { return g_dir; }
 std::filesystem::path recovery_path() { return g_dir / L"proxy_recovery.json"; }
+std::wstring utf8_to_wide(const std::string& text) {
+    std::wstring out(MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), static_cast<int>(out.size()));
+    return out;
+}
 std::string wide_to_utf8(const std::wstring& text) {
     std::string out;
     for (const wchar_t c : text) out += static_cast<char>(c);
@@ -551,6 +557,74 @@ void test_launcher() {
     closesocket(server);
 }
 
+// Pretend PCs in the test folder: nothing here depends on what is installed on this one.
+void test_library() {
+    using game_library::Store;
+    const auto write = [](const std::filesystem::path& path, const std::string& content) {
+        std::filesystem::create_directories(path.parent_path());
+        std::ofstream(path, std::ios::binary) << content;
+    };
+    const auto escaped = [](const std::filesystem::path& path) {
+        std::string out;
+        for (const char8_t c : path.u8string()) { if (c == u8'\\') out += '\\'; out += static_cast<char>(c); }
+        return out;
+    };
+    const auto install = [&](const std::filesystem::path& dir) { write(dir / L"Binaries" / L"Win64" / L"RocketLeague.exe", "x"); };
+    std::wstring uri;
+    std::string error;
+    const auto find = [&](const game_library::Folders& pc, Store store = Store::automatic, std::vector<std::wstring> running = {}) {
+        return game_library::launch_uri(store, running, pc, uri, error);
+    };
+    const std::wstring steam_uri = L"steam://rungameid/252950";
+    const std::wstring epic_uri = L"com.epicgames.launcher://apps/ns%3Aitem%3ASugar?action=launch&silent=true";
+
+    const auto none = g_dir / L"none";
+    check(!find({none, none, {}}) && error.find("Epic Games or Steam") != std::string::npos, "no install gives a message about both stores");
+    check(!find({}), "missing folders are handled");
+
+    const auto current = g_dir / L"current";
+    const auto game = g_dir / L"J\u00f6rg \u6e38\u620f" / L"rocketleague"; // Names outside plain English.
+    const auto journal = current / L"com.epicgames.eglv2" / L"installations.jsonl";
+    const std::string record = R"({"installationId":"1","artifactId":"Sugar","platform":"Windows","namespace":"ns","itemId":"item","dir":")" + escaped(game) + "\"}\n";
+    write(journal, "[1]\n{\"installationId\":\"0\",\"deleted\":7,\"artifactId\":5}\n" + record + "{\"torn");
+    check(!find({current, none, {}}), "an Epic record without the game's files is not used");
+    install(game);
+    check(find({current, none, {}}) && uri == epic_uri, "current Epic launcher, with damaged records around it");
+    write(journal, record + R"({"installationId":"1","deleted":true})" + "\n");
+    check(!find({current, none, {}}), "an uninstalled Epic game is not used");
+    write(journal, record);
+
+    const auto older = g_dir / L"older";
+    const auto manifests = older / L"Epic" / L"EpicGamesLauncher" / L"Data" / L"Manifests";
+    const auto item = [&](const std::filesystem::path& dir) {
+        return R"({"AppName":"Sugar","CatalogNamespace":"ns","CatalogItemId":"item","InstallLocation":")" + escaped(dir) + "\"}";
+    };
+    write(manifests / L"a.item", "broken");
+    write(manifests / L"b.item", item(g_dir / L"gone"));
+    check(!find({none, older, {}}), "an old Epic record of a deleted game is not used");
+    write(manifests / L"c.item", item(game));
+    check(find({none, older, {}}) && uri == epic_uri, "older Epic launcher, after broken and old records");
+
+    const auto steam = g_dir / L"Steam";
+    const auto drive = g_dir / L"second drive";
+    write(steam / L"steamapps" / L"libraryfolders.vdf", "\"libraryfolders\" { \"0\" { \"path\" \"" + escaped(steam) + "\" } \"1\" { \"path\" \"" + escaped(drive) + "\" } }");
+    check(!find({none, none, steam}), "Steam without the game");
+    write(drive / L"steamapps" / L"appmanifest_252950.acf", "x");
+    check(find({none, none, steam}) && uri == steam_uri, "Steam game in a second library");
+    check(!find({none, none, steam}, Store::epic) && error.find("installed through Steam") != std::string::npos, "Epic chosen but only Steam has it");
+    check(!find({current, none, {}}, Store::steam) && error.find("installed through Epic Games") != std::string::npos, "Steam chosen but only Epic has it");
+
+    const game_library::Folders both{current, none, steam};
+    check(find(both) && uri == epic_uri, "both installed: automatic uses Epic");
+    check(find(both, Store::steam) && uri == steam_uri, "both installed: Steam can be chosen");
+    const std::wstring steam_game = L"D:\\SteamLibrary\\SteamApps\\common\\rocketleague\\Binaries\\Win64\\RocketLeague.exe";
+    check(find(both, Store::automatic, {steam_game}) && uri == steam_uri, "a running Steam game restarts from Steam");
+    check(find(both, Store::epic, {steam_game}) && uri == epic_uri, "a chosen store wins over the running one");
+    check(find({none, none, {}}, Store::automatic, {L"E:\\Epic Games\\rocketleague\\Binaries\\Win64\\RocketLeague.exe"}) &&
+          uri.starts_with(L"com.epicgames.launcher:"), "a running Epic game is enough");
+    check(game_library::store_from_text("nonsense") == Store::automatic && game_library::store_from_text(game_library::store_text(Store::steam)) == Store::steam, "the saved choice is read back");
+}
+
 // Runs from a copy of this program named RocketLeague.exe.
 void test_game_inspection() {
     RunningProxy proxy;
@@ -581,8 +655,9 @@ int main(int argc, char** argv) {
     else if (group == "guard") test_guard();
     else if (group == "deadzones") test_deadzones();
     else if (group == "controllers") test_controllers();
+    else if (group == "library") test_library();
     else if (group == "game-inspection") test_game_inspection();
-    else check(false, "usage: rlns_tests certificates|key-storage|settings|routing|privacy|launcher|names|guard|deadzones|controllers|game-inspection");
+    else check(false, "usage: rlns_tests certificates|key-storage|settings|routing|privacy|launcher|names|guard|deadzones|controllers|library|game-inspection");
     std::error_code ignored;
     std::filesystem::remove_all(g_dir, ignored); // Created above, unique to this process.
     std::printf("failures: %d\n", g_failures);

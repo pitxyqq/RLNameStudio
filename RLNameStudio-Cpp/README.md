@@ -1,4 +1,4 @@
-# RL Name Studio — Native C++ Edition (v2.5.0)
+# RL Name Studio — Native C++ Edition (v2.6.0)
 
 This is a Windows-native C++/Win32 rewrite of the RL Name Studio custom source project. It builds a GUI executable named `RLNameStudio.exe`; it does not need Python at runtime. Its embedded HTML/CSS interface is hosted by Microsoft Edge WebView2. OpenSSL and nlohmann/json support TLS and JSON response parsing.
 
@@ -31,6 +31,7 @@ This is a Windows-native C++/Win32 rewrite of the RL Name Studio custom source p
 - `app.log` and `network.log` rotate to `.1` at 4 MiB.
 - Uses an explicit, app-specific local CA. Installation is a separate user-confirmed action and only targets the current user's Windows `ROOT` certificate store. It does not silently install to `Local Machine`. Its private key is encrypted for your Windows account (DPAPI) in `%APPDATA%\RLNameStudioCpp\ca_bundle.dat`; a plain-text key from a version before 2.3 is converted on first start and keeps working without reinstalling the certificate. Going back to an older version creates a new certificate. The CA is name-constrained to `api.epicgames.dev` and `epicgames.com` and limited to server authentication, so software that enforces these restrictions rejects it for any other site. A CA from an earlier version is replaced, after a prompt, the next time you activate.
 - Snapshots the current user's proxy values before editing them and provides deactivation, restoration, an immediate **Restore & restart** action, and a separate **Restart Rocket League** action that keeps the local listener running.
+- Finds Rocket League through the install lists of Epic Games and Steam, on any drive. If both have it, **Start Rocket League from** lets you choose; Automatic uses Epic Games unless the Steam version is already running.
 - Detects whether `RocketLeague.exe` is running and shows **Launch Rocket League** only when process detection confirms it is stopped. It checks every two seconds, so the button returns shortly after Rocket League closes. The button starts the detected Steam or Epic installation; when the proxy is armed it also borrows the Windows proxy setting for the start.
 - Writes operational logs under `%APPDATA%\RLNameStudioCpp\app.log` and proxy connection metadata under `%APPDATA%\RLNameStudioCpp\network.log`. Resetting visible counters does not delete either log file.
 
@@ -110,7 +111,7 @@ They cover the certificate limits, key encryption, saving and restoring the Wind
 The update checker reads GitHub's **latest release**, not the latest commit. Pushing source changes alone does not create an update prompt.
 
 1. Bump the version in `CMakeLists.txt` and `vcpkg.json`, and merge the change into `main`.
-2. Push a matching tag, for example `git tag v2.5.0` and `git push origin v2.5.0`.
+2. Push a matching tag, for example `git tag v2.6.0` and `git push origin v2.6.0`.
 3. GitHub Actions builds the app, runs the tests and prepares a **draft** release with the portable ZIP and its SHA-256 file. It stops if the tag and the version differ.
 4. Try the ZIP from the draft, edit the notes, then publish it. Nobody sees the update until then.
 

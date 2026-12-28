@@ -251,6 +251,19 @@ bool save_stop_after_name(bool enabled, std::string& error) {
     return write_config(value, error);
 }
 
+std::string load_game_store() {
+    std::string error;
+    const Json value = read_config(error);
+    return error.empty() && value.contains("game_store") && value["game_store"].is_string() ? value["game_store"].get<std::string>() : "auto";
+}
+
+bool save_game_store(const std::string& store, std::string& error) {
+    Json value = read_config(error);
+    if (!error.empty()) return false;
+    value["game_store"] = store;
+    return write_config(value, error);
+}
+
 ControllerDeadzoneSettings load_controller_deadzones() {
     std::string error;
     const Json value = read_config(error);
