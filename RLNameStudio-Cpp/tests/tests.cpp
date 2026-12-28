@@ -649,9 +649,17 @@ void test_update() {
     const auto folder = g_dir / L"J\u00f6rg (1)"; // The app may be renamed and sit in any folder.
     std::filesystem::create_directories(folder);
     const auto app = folder / L"my app.exe";
-    const auto fresh = folder / L"my app.update-new";
-    const auto old = folder / L"my app.update-old";
-    write(app, "old version");
+    const auto staging = g_dir / L"data" / L"update";
+    const std::string old_version = "MZ old version";
+    write(app, old_version);
+    const auto file_id = [&] { // Stays the same only when the file itself is kept, and with it its place on the desktop.
+        const HANDLE file = CreateFileW(app.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        BY_HANDLE_FILE_INFORMATION info{};
+        GetFileInformationByHandle(file, &info);
+        CloseHandle(file);
+        return (static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+    };
+    const auto only_file = [&] { return std::distance(std::filesystem::directory_iterator(folder), std::filesystem::directory_iterator()) == 1; };
 
     const std::string new_version = read_file(self_update::this_program());
     const std::string good_zip = zip_of(new_version);
@@ -670,9 +678,9 @@ void test_update() {
         body = url.ends_with(".sha256") ? checksum : zip;
         return true;
     };
-    const auto prepare = [&] { error.clear(); return self_update::prepare(release, app, download, {}, error); };
+    const auto prepare = [&] { error.clear(); return self_update::prepare(release, app, staging, download, {}, error); };
     const auto refused = [&](const char* name) {
-        check(!prepare() && !error.empty() && read_file(app) == "old version" && !std::filesystem::exists(fresh), name);
+        check(!prepare() && !error.empty() && read_file(app) == old_version && !std::filesystem::exists(staging) && only_file(), name);
     };
 
     zip[zip.size() / 2] ^= 1;
@@ -709,16 +717,29 @@ void test_update() {
     refused("a file from another release is refused");
     release = good;
     check(downloads == 0, "nothing was downloaded for those");
-    check(!self_update::prepare(release, g_dir / L"missing folder" / L"app.exe", download, {}, error) && downloads == 0, "a folder that cannot be written to is noticed first");
+    check(!self_update::prepare(release, g_dir / L"missing folder" / L"app.exe", staging, download, {}, error) && downloads == 0, "an app that is not there is noticed first");
+    SetFileAttributesW(app.c_str(), FILE_ATTRIBUTE_READONLY);
+    check(!prepare() && downloads == 0, "a file that may not be changed is noticed first");
+    SetFileAttributesW(app.c_str(), FILE_ATTRIBUTE_NORMAL);
     std::string body;
     check(!self_update::https_download("http://github.com/x", 10, {}, body, error) && !error.empty(), "an address without HTTPS is refused");
 
-    check(prepare() && read_file(app) == "old version" && read_file(fresh) == new_version, "a good download waits next to the app");
-    check(self_update::swap_in(app, error) && read_file(app) == new_version && read_file(old) == "old version", "the new version takes its place");
-    check(self_update::swap_back(app) && read_file(app) == "old version", "it can be undone");
-    check(!self_update::swap_in(app, error) && read_file(app) == "old version", "a missing new version leaves the old one in place");
-    check(prepare() && self_update::swap_in(app, error) && self_update::clean_up(app) && read_file(app) == new_version && !std::filesystem::exists(old), "the old version is deleted afterwards");
-    check(self_update::clean_up(app), "nothing left to delete is fine");
+    const auto id = file_id();
+    check(prepare() && read_file(app) == old_version && only_file(), "a good download changes nothing next to the app");
+    {
+        const HANDLE in_use = CreateFileW(app.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        check(!self_update::install(app, staging, 300, error) && !error.empty() && read_file(app) == old_version, "an app that stays open is not changed");
+        CloseHandle(in_use);
+    }
+    check(self_update::install(app, staging, 300, error) && read_file(app) == new_version, "the new version is written");
+    check(file_id() == id && only_file(), "it is still the same file, so its desktop icon stays in place");
+    check(self_update::restore(app, staging) && read_file(app) == old_version && file_id() == id, "the old version can be put back");
+    write(staging / L"new.exe", "");
+    check(!self_update::install(app, staging, 300, error) && read_file(app) == old_version, "a missing new version leaves the old one in place");
+    write(folder / L"my app.update-old", "x"); // From v2.7.0 or v2.7.1.
+    check(self_update::clean_up(app, staging) && !std::filesystem::exists(staging) && only_file() && read_file(app) == old_version, "leftovers are deleted afterwards");
+    check(self_update::clean_up(app, staging), "nothing left to delete is fine");
+    check(!self_update::run_if_requested(L"app.exe") && !self_update::run_if_requested(L"app.exe --other 1 x"), "a normal start is not an update");
     check(!self_update::start(folder / L"none.exe", error) && !error.empty(), "a program that cannot start is reported");
 }
 

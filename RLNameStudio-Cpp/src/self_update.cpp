@@ -4,9 +4,12 @@
 #include <windows.h>
 #include <winhttp.h>
 #include <openssl/evp.h>
+#include <shellapi.h>
 #include <algorithm>
 #include <cctype>
+#include <cwchar>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <string_view>
 #include <vector>
@@ -16,18 +19,44 @@ constexpr char kDownloads[] = "https://github.com/pitxyqq/RLNameStudio/releases/
 constexpr std::uint64_t kMaxZip = 100ull * 1024 * 1024;
 constexpr std::uint64_t kMaxHashFile = 4096;
 constexpr wchar_t kProgramInZip[] = L"RLNameStudio.exe";
+constexpr wchar_t kArgument[] = L"--install-update-after";
+constexpr wchar_t kNewVersion[] = L"new.exe";
+constexpr wchar_t kBackup[] = L"backup.exe";
 
 std::string windows_error(const char* text) {
     return std::string(text) + " (Windows error " + std::to_string(GetLastError()) + ").";
 }
 
-std::filesystem::path beside(const std::filesystem::path& program, const wchar_t* extension) {
-    auto path = program;
-    path.replace_extension(extension);
-    return path;
+// A running program refuses this with a sharing violation; a file without permission differently.
+bool may_be_written(const std::filesystem::path& program) {
+    const HANDLE file = CreateFileW(program.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION;
+    CloseHandle(file);
+    return true;
 }
-std::filesystem::path new_file(const std::filesystem::path& program) { return beside(program, L".update-new"); }
-std::filesystem::path old_file(const std::filesystem::path& program) { return beside(program, L".update-old"); }
+
+bool read_program(const std::filesystem::path& path, std::string& data) {
+    std::ifstream in(path, std::ios::binary);
+    data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return in.is_open() && !in.bad() && data.starts_with("MZ");
+}
+
+HANDLE open_when_closed(const std::filesystem::path& program, ULONGLONG wait_ms) {
+    const ULONGLONG end = GetTickCount64() + wait_ms;
+    for (;;) {
+        const HANDLE file = CreateFileW(program.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (file != INVALID_HANDLE_VALUE || GetTickCount64() >= end) return file;
+        Sleep(100);
+    }
+}
+
+bool write_into(HANDLE file, const std::string& data) {
+    LARGE_INTEGER begin{};
+    DWORD written = 0;
+    return SetFilePointerEx(file, begin, nullptr, FILE_BEGIN) &&
+           WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) && written == data.size() &&
+           SetEndOfFile(file) && FlushFileBuffers(file);
+}
 
 std::string lowercase(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -154,28 +183,27 @@ bool https_download(const std::string& url, std::uint64_t max_bytes, const Progr
     return true;
 }
 
-bool prepare(const update::ReleaseInfo& release, const std::filesystem::path& program,
+std::filesystem::path staging_folder() { return app::app_dir() / L"update"; }
+
+bool prepare(const update::ReleaseInfo& release, const std::filesystem::path& program, const std::filesystem::path& staging,
              const Download& download, const Progress& progress, std::string& error) {
     const std::string folder = kDownloads + ("v" + release.latest_version) + "/";
     if (release.latest_version.empty() || !release.asset_url.starts_with(folder) || !release.checksum_url.starts_with(folder)) {
         error = "This release has no download with a SHA-256 file from the project's GitHub page.";
         return false;
     }
-    std::error_code ec;
-    const auto target = new_file(program);
-    {
-        // Find out before downloading whether the new program can be placed here at all.
-        std::ofstream probe(target, std::ios::binary | std::ios::trunc);
-        if (!probe) {
-            error = "The app cannot write to its own folder. Move it to a normal folder, such as Desktop or Documents, or update by hand.";
-            return false;
-        }
+    if (!may_be_written(program)) { // Found out before downloading.
+        error = "The app may not change its own file. Move it to a normal folder, such as Desktop or Documents, or update by hand.";
+        return false;
     }
+    std::error_code ec;
+    std::filesystem::create_directories(staging, ec);
     struct RemoveUnlessKept {
-        const std::filesystem::path& path;
+        const std::filesystem::path& program;
+        const std::filesystem::path& staging;
         bool keep = false;
-        ~RemoveUnlessKept() { std::error_code ignored; if (!keep) std::filesystem::remove(path, ignored); }
-    } leftover{target};
+        ~RemoveUnlessKept() { if (!keep) clean_up(program, staging); }
+    } leftover{program, staging};
 
     std::string checksum, zip;
     if (!download(release.checksum_url, kMaxHashFile, {}, checksum, error)) return false;
@@ -201,29 +229,87 @@ bool prepare(const update::ReleaseInfo& release, const std::filesystem::path& pr
     const auto unpacked = temporary.path / kProgramInZip;
     DWORD kind = 0;
     if (!GetBinaryTypeW(unpacked.c_str(), &kind) || kind != SCS_64BIT_BINARY) { error = "The update does not contain a working program."; return false; }
-    if (!std::filesystem::copy_file(unpacked, target, std::filesystem::copy_options::overwrite_existing, ec) || ec) {
-        error = "The new version could not be saved next to the app. Is the disk full?";
+    if (!CopyFileW(unpacked.c_str(), (staging / kNewVersion).c_str(), FALSE) || !CopyFileW(program.c_str(), (staging / kBackup).c_str(), FALSE)) {
+        error = windows_error("The new version could not be saved. Is the disk full?");
         return false;
     }
     leftover.keep = true;
     return true;
 }
 
-bool swap_in(const std::filesystem::path& program, std::string& error) {
-    if (!MoveFileExW(program.c_str(), old_file(program).c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        error = windows_error("The current version could not be moved aside");
+bool install(const std::filesystem::path& program, const std::filesystem::path& staging, unsigned long wait_ms, std::string& error) {
+    std::string next, backup;
+    if (!read_program(staging / kNewVersion, next) || !read_program(staging / kBackup, backup)) {
+        error = "The downloaded version is missing.";
         return false;
     }
-    if (MoveFileExW(new_file(program).c_str(), program.c_str(), MOVEFILE_WRITE_THROUGH)) return true;
-    error = windows_error("The new version could not be put in place");
-    if (!MoveFileExW(old_file(program).c_str(), program.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        error += " The app is still in the same folder as " + app::wide_to_utf8(old_file(program).filename().wstring()) + "; rename it to .exe.";
+    const HANDLE file = open_when_closed(program, wait_ms);
+    if (file == INVALID_HANDLE_VALUE) {
+        error = windows_error("The app's file is still in use");
+        return false;
     }
-    return false;
+    const bool done = write_into(file, next);
+    if (!done) {
+        error = windows_error("The new version could not be written");
+        if (!write_into(file, backup)) error += " A copy of the old version is here: " + app::wide_to_utf8((staging / kBackup).wstring());
+    }
+    CloseHandle(file);
+    return done;
 }
 
-bool swap_back(const std::filesystem::path& program) {
-    return MoveFileExW(old_file(program).c_str(), program.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+bool restore(const std::filesystem::path& program, const std::filesystem::path& staging) {
+    std::string backup;
+    if (!read_program(staging / kBackup, backup)) return false;
+    const HANDLE file = open_when_closed(program, 5000);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    const bool done = write_into(file, backup);
+    CloseHandle(file);
+    return done;
+}
+
+bool start_installer(const std::filesystem::path& program, std::string& error) {
+    const auto copy = staging_folder() / kBackup;
+    std::wstring command = L"\"" + copy.wstring() + L"\" " + kArgument + L" " + std::to_wstring(GetCurrentProcessId()) + L" \"" + program.wstring() + L"\"";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(copy.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
+        error = windows_error("The update could not be started");
+        return false;
+    }
+    AllowSetForegroundWindow(process.dwProcessId);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return true;
+}
+
+bool run_if_requested(const wchar_t* command_line) {
+    int count = 0;
+    LPWSTR* arguments = CommandLineToArgvW(command_line, &count);
+    if (!arguments) return false;
+    const bool requested = count == 4 && wcscmp(arguments[1], kArgument) == 0;
+    const DWORD app_id = requested ? wcstoul(arguments[2], nullptr, 10) : 0;
+    const std::filesystem::path program = requested ? arguments[3] : L"";
+    LocalFree(arguments);
+    if (!requested) return false;
+
+    if (const HANDLE app_process = app_id ? OpenProcess(SYNCHRONIZE, FALSE, app_id) : nullptr) {
+        WaitForSingleObject(app_process, 60000);
+        CloseHandle(app_process);
+    }
+    const auto staging = staging_folder();
+    std::string error;
+    bool updated = install(program, staging, 15000, error); // An antivirus may hold the file for a moment.
+    if (updated && !start(program, error)) {
+        updated = false;
+        if (!restore(program, staging)) error += " The old version could not be put back; it is here: " + app::wide_to_utf8((staging / kBackup).wstring());
+    }
+    if (updated) return true;
+    app::log_line("ERROR", "Update not installed: " + error);
+    MessageBoxW(nullptr, (L"The update was not installed, so you still have the old version.\n\n" + app::utf8_to_wide(error)).c_str(), L"RL Name Spoofer", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    std::string ignored;
+    start(program, ignored);
+    return true;
 }
 
 bool start(const std::filesystem::path& program, std::string& error) {
@@ -241,11 +327,15 @@ bool start(const std::filesystem::path& program, std::string& error) {
     return true;
 }
 
-bool clean_up(const std::filesystem::path& program) {
+bool clean_up(const std::filesystem::path& program, const std::filesystem::path& staging) {
     bool done = true;
-    for (const auto& path : {new_file(program), old_file(program)}) {
-        if (!DeleteFileW(path.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) done = false;
+    auto left_by_2_7_new = program, left_by_2_7_old = program; // v2.7.0 and v2.7.1 kept these next to the app.
+    left_by_2_7_new.replace_extension(L".update-new");
+    left_by_2_7_old.replace_extension(L".update-old");
+    for (const auto& path : {staging / kNewVersion, staging / kBackup, left_by_2_7_new, left_by_2_7_old}) {
+        if (!DeleteFileW(path.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND) done = false;
     }
+    if (done) RemoveDirectoryW(staging.c_str()); // Only works when it is empty.
     return done;
 }
 }

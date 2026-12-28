@@ -121,7 +121,7 @@ int g_update_percent = 0;
 std::string g_update_install_error;
 bool g_update_was_waiting = false; // The error only asks to stop the game or proxy first.
 bool update_must_wait();
-std::filesystem::path g_start_after_exit; // Set when an update has replaced this program.
+std::filesystem::path g_start_after_exit; // Set when an update is ready to be written into this file.
 int g_update_retries_left = 3; // The check at start can fail when the internet connection is not up yet.
 constexpr UINT_PTR kStopAfterNameTimer = 6;
 // The game asks for the name two or three times while it logs in, so wait until that is over.
@@ -784,7 +784,7 @@ void start_update_install() {
         };
         auto error = std::make_unique<std::string>();
         try {
-            if (!self_update::prepare(release, self_update::this_program(), self_update::https_download, progress, *error) && error->empty()) *error = "Unknown problem.";
+            if (!self_update::prepare(release, self_update::this_program(), self_update::staging_folder(), self_update::https_download, progress, *error) && error->empty()) *error = "Unknown problem.";
         } catch (const std::exception& exception) {
             *error = exception.what();
         }
@@ -792,24 +792,25 @@ void start_update_install() {
     }).detach();
 }
 
-// The new program waits next to this one: put it in place, close, and start it (see wWinMain).
+// The new version is ready: close, and let the installer copy write it (see the end of wWinMain).
 void finish_update(const std::string& download_error) {
     const auto program = self_update::this_program();
     std::string error = download_error;
     const bool waiting = error.empty() && update_must_wait();
     if (waiting) error = "Rocket League or the proxy was started meanwhile. Stop it, then try again.";
-    if (!error.empty() || !self_update::swap_in(program, error)) {
-        self_update::clean_up(program);
+    if (!error.empty()) {
+        self_update::clean_up(program, self_update::staging_folder());
         fail_update(error, waiting);
         return;
     }
-    app::log_line("INFO", "Update v" + g_update_info.latest_version + " is in place; restarting.");
+    app::log_line("INFO", "Update v" + g_update_info.latest_version + " is ready; restarting to install it.");
     g_start_after_exit = program;
     g_quit_requested = true;
     SendMessageW(g_window, WM_CLOSE, 0, 0);
     if (!g_window || !IsWindow(g_window)) return;
     g_start_after_exit.clear(); // Closing was refused, so keep running the old version.
-    fail_update(self_update::swap_back(program) ? "The app could not close. Try again." : "The app could not close. The new version starts next time.");
+    self_update::clean_up(program, self_update::staging_folder());
+    fail_update("The app could not close. Try again.");
 }
 
 bool update_overlay_hotkey(std::uint32_t virtual_key, std::wstring& error) {
@@ -2100,7 +2101,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             return 0;
         }
         if (wparam == kUpdateCleanUpTimer) {
-            if (g_update_installing || self_update::clean_up(self_update::this_program()) || --g_update_clean_ups_left <= 0) KillTimer(window, kUpdateCleanUpTimer);
+            if (g_update_installing || self_update::clean_up(self_update::this_program(), self_update::staging_folder()) || --g_update_clean_ups_left <= 0) KillTimer(window, kUpdateCleanUpTimer);
             return 0;
         }
         if (wparam == kUpdateRetryTimer) {
@@ -2240,6 +2241,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     if (int helper_exit = 0; game_controllers::run_helper_if_requested(GetCommandLineW(), helper_exit)) return helper_exit;
     // Windowless copy that puts the Windows proxy back if the app crashes while it is in use.
     if (proxy_guard::run_if_requested(GetCommandLineW())) return 0;
+    // Windowless copy that writes an update into the closed app and starts it.
+    if (self_update::run_if_requested(GetCommandLineW())) return 0;
     const HRESULT com_result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(com_result)) {
         MessageBoxW(nullptr, L"Could not initialize Windows COM for the app interface.", L"RL Name Spoofer", MB_OK | MB_ICONERROR);
@@ -2348,12 +2351,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     if (g_single_instance) { ReleaseMutex(g_single_instance); CloseHandle(g_single_instance); }
     if (!g_start_after_exit.empty()) {
         std::string error;
-        if (!self_update::start(g_start_after_exit, error)) {
-            app::log_line("ERROR", "The update was undone: " + error);
-            const bool restored = self_update::swap_back(g_start_after_exit);
-            MessageBoxW(nullptr, ((restored ? L"The update did not work, so the old version was put back. " : L"The update did not work. Download the app again from GitHub. ") + app::utf8_to_wide(error)).c_str(),
-                        L"RL Name Spoofer", MB_OK | MB_ICONERROR);
-            if (restored) self_update::start(g_start_after_exit, error);
+        if (!self_update::start_installer(g_start_after_exit, error)) {
+            app::log_line("ERROR", "Update not installed: " + error);
+            MessageBoxW(nullptr, (L"The update was not installed, so you still have the old version.\n\n" + app::utf8_to_wide(error)).c_str(), L"RL Name Spoofer", MB_OK | MB_ICONERROR);
+            self_update::start(g_start_after_exit, error);
         }
     }
     return (int)message.wParam;

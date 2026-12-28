@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 cmake_policy(SET CMP0091 NEW)
-project(RLNameStudioCpp VERSION 2.7.1 LANGUAGES CXX)
+project(RLNameStudioCpp VERSION 2.7.2 LANGUAGES CXX)
 
 if(NOT WIN32)
   message(FATAL_ERROR "RL Name Studio C++ is a Windows-only application. Build it on Windows with Visual Studio 2022/2026 and vcpkg.")
