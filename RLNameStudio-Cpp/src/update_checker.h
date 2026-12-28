@@ -13,6 +13,8 @@ struct ReleaseInfo {
     std::string asset_name;
     std::string asset_url;
     std::uint64_t asset_size = 0;
+    std::string asset_digest; // "sha256:…" as GitHub calculated it; may be empty.
+    std::string checksum_url; // The attached "<asset>.sha256" file.
     std::string published_at;
     std::string error;
 };

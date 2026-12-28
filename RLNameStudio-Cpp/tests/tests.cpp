@@ -8,12 +8,14 @@
 #include "profile_rewrite.h"
 #include "proxy_guard.h"
 #include "proxy_server.h"
+#include "self_update.h"
 #include "store_launcher.h"
 #include "win_proxy_settings.h"
 
 #include <windows.h>
 #include <wincrypt.h>
 #include <winhttp.h>
+#include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
 #include <algorithm>
@@ -625,6 +627,101 @@ void test_library() {
     check(game_library::store_from_text("nonsense") == Store::automatic && game_library::store_from_text(game_library::store_text(Store::steam)) == Store::steam, "the saved choice is read back");
 }
 
+// Updates a pretend app in the test folder. Nothing is downloaded.
+void test_update() {
+    const auto write = [](const std::filesystem::path& path, const std::string& content) { std::ofstream(path, std::ios::binary) << content; };
+    const auto zip_of = [&](const std::string& content) { // Made with the same Windows tool that unpacks it.
+        std::filesystem::create_directories(g_dir / L"zip");
+        write(g_dir / L"zip" / L"RLNameStudio.exe", content);
+        write(g_dir / L"zip" / L"PORTABLE-README.txt", "x");
+        const std::wstring command = L"%SystemRoot%\\System32\\tar.exe -a -cf \"" + (g_dir / L"zip.zip").wstring() + L"\" -C \"" + (g_dir / L"zip").wstring() + L"\" RLNameStudio.exe PORTABLE-README.txt";
+        check(_wsystem(command.c_str()) == 0, "a test ZIP is made");
+        return read_file(g_dir / L"zip.zip");
+    };
+    const auto hash_of = [](const std::string& data) {
+        unsigned char hash[32]{};
+        EVP_Digest(data.data(), data.size(), hash, nullptr, EVP_sha256(), nullptr);
+        std::string out;
+        char text[3];
+        for (const unsigned char byte : hash) { std::snprintf(text, sizeof(text), "%02x", byte); out += text; }
+        return out;
+    };
+    const auto folder = g_dir / L"J\u00f6rg (1)"; // The app may be renamed and sit in any folder.
+    std::filesystem::create_directories(folder);
+    const auto app = folder / L"my app.exe";
+    const auto fresh = folder / L"my app.update-new";
+    const auto old = folder / L"my app.update-old";
+    write(app, "old version");
+
+    const std::string new_version = read_file(self_update::this_program());
+    const std::string good_zip = zip_of(new_version);
+    const std::string base = "https://github.com/pitxyqq/RLNameStudio/releases/download/v9.0.0/";
+    update::ReleaseInfo release;
+    release.latest_version = "9.0.0";
+    release.asset_url = base + "RLNameStudio-Portable.zip";
+    release.checksum_url = release.asset_url + ".sha256";
+    release.asset_digest = "sha256:" + hash_of(good_zip);
+    std::string zip = good_zip, checksum = hash_of(good_zip) + "  RLNameStudio-Portable.zip\n", error;
+    bool online = true;
+    int downloads = 0;
+    const auto download = [&](const std::string& url, std::uint64_t, const self_update::Progress&, std::string& body, std::string& problem) {
+        ++downloads;
+        if (!online) { problem = "offline"; return false; }
+        body = url.ends_with(".sha256") ? checksum : zip;
+        return true;
+    };
+    const auto prepare = [&] { error.clear(); return self_update::prepare(release, app, download, {}, error); };
+    const auto refused = [&](const char* name) {
+        check(!prepare() && !error.empty() && read_file(app) == "old version" && !std::filesystem::exists(fresh), name);
+    };
+
+    zip[zip.size() / 2] ^= 1;
+    refused("a changed download is refused");
+    zip = good_zip.substr(0, good_zip.size() / 2);
+    refused("half a download is refused");
+    zip = good_zip;
+    checksum = "<html>not found</html>";
+    refused("an invalid SHA-256 file is refused");
+    checksum = std::string(64, '0');
+    refused("a wrong SHA-256 file is refused");
+    checksum = hash_of(good_zip);
+    release.asset_digest = "sha256:" + std::string(64, '0');
+    refused("a different SHA-256 from GitHub is refused");
+    release.asset_digest.clear();
+    online = false;
+    refused("no internet is reported");
+    online = true;
+    zip = zip_of("not a program");
+    checksum = hash_of(zip);
+    refused("a file that is not a program is refused");
+    zip = good_zip;
+    checksum = hash_of(zip);
+
+    downloads = 0;
+    const auto good = release;
+    release.asset_url = "https://example.com/RLNameStudio-Portable.zip";
+    refused("another website is refused");
+    release = good;
+    release.checksum_url.clear();
+    refused("a release without a SHA-256 file is refused");
+    release = good;
+    release.latest_version = "8.0.0";
+    refused("a file from another release is refused");
+    release = good;
+    check(downloads == 0, "nothing was downloaded for those");
+    check(!self_update::prepare(release, g_dir / L"missing folder" / L"app.exe", download, {}, error) && downloads == 0, "a folder that cannot be written to is noticed first");
+    std::string body;
+    check(!self_update::https_download("http://github.com/x", 10, {}, body, error) && !error.empty(), "an address without HTTPS is refused");
+
+    check(prepare() && read_file(app) == "old version" && read_file(fresh) == new_version, "a good download waits next to the app");
+    check(self_update::swap_in(app, error) && read_file(app) == new_version && read_file(old) == "old version", "the new version takes its place");
+    check(self_update::swap_back(app) && read_file(app) == "old version", "it can be undone");
+    check(!self_update::swap_in(app, error) && read_file(app) == "old version", "a missing new version leaves the old one in place");
+    check(prepare() && self_update::swap_in(app, error) && self_update::clean_up(app) && read_file(app) == new_version && !std::filesystem::exists(old), "the old version is deleted afterwards");
+    check(self_update::clean_up(app), "nothing left to delete is fine");
+    check(!self_update::start(folder / L"none.exe", error) && !error.empty(), "a program that cannot start is reported");
+}
+
 // Runs from a copy of this program named RocketLeague.exe.
 void test_game_inspection() {
     RunningProxy proxy;
@@ -656,8 +753,9 @@ int main(int argc, char** argv) {
     else if (group == "deadzones") test_deadzones();
     else if (group == "controllers") test_controllers();
     else if (group == "library") test_library();
+    else if (group == "update") test_update();
     else if (group == "game-inspection") test_game_inspection();
-    else check(false, "usage: rlns_tests certificates|key-storage|settings|routing|privacy|launcher|names|guard|deadzones|controllers|library|game-inspection");
+    else check(false, "usage: rlns_tests certificates|key-storage|settings|routing|privacy|launcher|names|guard|deadzones|controllers|library|update|game-inspection");
     std::error_code ignored;
     std::filesystem::remove_all(g_dir, ignored); // Created above, unique to this process.
     std::printf("failures: %d\n", g_failures);

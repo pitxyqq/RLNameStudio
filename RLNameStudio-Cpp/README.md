@@ -1,11 +1,11 @@
-# RL Name Studio — Native C++ Edition (v2.6.0)
+# RL Name Studio — Native C++ Edition (v2.7.0)
 
 This is a Windows-native C++/Win32 rewrite of the RL Name Studio custom source project. It builds a GUI executable named `RLNameStudio.exe`; it does not need Python at runtime. Its embedded HTML/CSS interface is hosted by Microsoft Edge WebView2. OpenSSL and nlohmann/json support TLS and JSON response parsing.
 
 ## Features
 
 - Embedded HTML/CSS interface; the page is packaged inside the executable, so no separate UI files are needed.
-- **Update checks.** At every start, the app asks GitHub for the latest release and compares its tag with the built-in version. The result is shown at the bottom of the window, and a failed check is repeated up to three times, 30 seconds apart. If a newer release exists, a banner shows the version, release notes, and a **Download update** button that opens the release page. The footer also has a manual **Check for updates** button. The check uses a direct HTTPS request to `api.github.com` and sends no name, profile, or usage data. The app never silently replaces its own executable.
+- **Update checks.** At every start, the app asks GitHub for the latest release and compares its tag with the built-in version. The result is shown at the bottom of the window, and a failed check is repeated up to three times, 30 seconds apart. If a newer release exists, a banner shows the version, release notes, an **Update now** button, and a link to the release page. **Update now** downloads the ZIP from this repository, compares its SHA-256 with the attached `.sha256` file and with the value GitHub reports, replaces the executable and reopens the app. If any step fails, the old version stays or is put back. The SHA-256 protects against a damaged or swapped download, not against someone who controls the GitHub account. The footer also has a manual **Check for updates** button. The check uses a direct HTTPS request to `api.github.com` and sends no name, profile, or usage data. Nothing is installed without pressing the button.
 - The header's **Enable overlay** button hides the app and registers a configurable global keyboard hotkey (default **Home**). Press the key to bring RL Name Studio to the foreground over other windows, release the cursor clip, and toggle it back to hidden; the key binding is saved locally. Disable the overlay from the header to release the hotkey and turn off always-on-top behavior.
 - **Play with this name** does everything in one click: it turns the proxy on, borrows the Windows proxy setting and starts Rocket League. If the game is already open, the button reads **Restart game with this name** instead.
 - **Tray mode and automatic stop.** Once your name arrives, the window moves to the notification area. Closing the window while the game is using the proxy also hides it there instead of cutting the game off; right-click the icon to quit. About 10 seconds after Rocket League closes, the proxy stops by itself. Opening the app a second time brings the hidden window back.
@@ -111,7 +111,7 @@ They cover the certificate limits, key encryption, saving and restoring the Wind
 The update checker reads GitHub's **latest release**, not the latest commit. Pushing source changes alone does not create an update prompt.
 
 1. Bump the version in `CMakeLists.txt` and `vcpkg.json`, and merge the change into `main`.
-2. Push a matching tag, for example `git tag v2.6.0` and `git push origin v2.6.0`.
+2. Push a matching tag, for example `git tag v2.7.0` and `git push origin v2.7.0`.
 3. GitHub Actions builds the app, runs the tests and prepares a **draft** release with the portable ZIP and its SHA-256 file. It stops if the tag and the version differ.
 4. Try the ZIP from the draft, edit the notes, then publish it. Nobody sees the update until then.
 

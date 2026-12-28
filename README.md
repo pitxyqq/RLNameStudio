@@ -18,7 +18,7 @@ A Windows-native C++/Win32 app for setting a custom Rocket League display name t
 - Saved name configurations, an optional name tag, and a live "last sent to the game" panel.
 - Overlay hotkey, local logs, and an experiments/status tab.
 - **Controllers:** set a separate deadzone for each stick that Rocket League really uses, fix stick drift with one button, see two controllers at the same time, and disconnect or connect them.
-- **Update checks:** at every start, the app compares its built-in version with the latest GitHub Release, shows the result at the bottom of the window, and shows a banner with release notes and a download link when there is a newer one. The footer also has a manual **Check for updates** button. The app never silently replaces its own executable.
+- **Update checks:** at every start, the app compares its built-in version with the latest GitHub Release, shows the result at the bottom of the window, and shows a banner with release notes when there is a newer one. **Update now** downloads it, checks its SHA-256, replaces the app and reopens it. The footer also has a manual **Check for updates** button. Nothing is installed without pressing the button.
 - Builds as one portable EXE with statically linked OpenSSL.
 
 ## Download
@@ -78,7 +78,7 @@ RLNameStudio-Cpp\          Application source, CMake project, and docs
 
 Names, saved profiles, and logs are stored per Windows user under `%APPDATA%\RLNameStudioCpp\`. They are not part of this repository and are not copied with the executable or ZIP.
 
-The update check sends a direct HTTPS request to `api.github.com` for this repository's latest release. It does not send your name, profiles, logs, or any usage data.
+The update check sends a direct HTTPS request to `api.github.com` for this repository's latest release. Pressing **Update now** also downloads that release from GitHub. Neither request sends your name, profiles, logs, or any usage data.
 
 ## License
 

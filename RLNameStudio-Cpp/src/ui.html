@@ -372,7 +372,8 @@
         </details>
       </div>
       <div class="update-actions">
-        <button id="update-download" class="button primary" type="button">Download update</button>
+        <button id="update-install" class="button primary" type="button">Update now</button>
+        <button id="update-download" class="button" type="button">Release page</button>
         <button id="update-later" class="button" type="button">Later</button>
       </div>
     </section>
@@ -1158,15 +1159,20 @@
       document.getElementById('update-banner').hidden = !showUpdate;
       if (showUpdate) {
         document.getElementById('update-version').textContent = `v${updateVersion}`;
-        document.getElementById('update-summary').textContent = update.assetName
-          ? `A newer portable build is available: ${update.assetName}`
-          : 'A newer portable build is available on GitHub.';
+        document.getElementById('update-summary').textContent = update.installing
+          ? update.percent >= 100 ? 'Checking the download. The app then reopens by itself…' : `Downloading… ${update.percent || 0}%`
+          : update.installError ? `Not installed: ${update.installError}`
+          : 'Downloads the new version, checks its SHA-256 and reopens the app. Your names and settings are kept.';
+        const installButton = document.getElementById('update-install');
+        installButton.disabled = !!update.installing;
+        installButton.textContent = update.installing ? 'Updating…' : update.installError ? 'Try again' : 'Update now';
+        document.getElementById('update-later').disabled = !!update.installing;
         const notes = (update.releaseNotes || '').trim();
         document.getElementById('update-notes-wrap').hidden = !notes;
         document.getElementById('update-notes').textContent = notes;
       }
       const checkUpdates = document.getElementById('check-updates');
-      checkUpdates.disabled = !!update.checking;
+      checkUpdates.disabled = !!update.checking || !!update.installing;
       checkUpdates.textContent = update.checking ? 'Checking for updates…'
         : update.available ? `Update available: v${updateVersion}`
         : update.error ? 'Update check failed. Try again'
@@ -1321,6 +1327,9 @@
         applyState(state);
       }, 30000);
       send('launch_game');
+    });
+    document.getElementById('update-install').addEventListener('click', () => {
+      if (flushNameTagSave()) send('install_update');
     });
     document.getElementById('update-download').addEventListener('click', () => send('open_update_page'));
     document.getElementById('update-later').addEventListener('click', () => {

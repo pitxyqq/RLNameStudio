@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 cmake_policy(SET CMP0091 NEW)
-project(RLNameStudioCpp VERSION 2.6.0 LANGUAGES CXX)
+project(RLNameStudioCpp VERSION 2.7.0 LANGUAGES CXX)
 
 if(NOT WIN32)
   message(FATAL_ERROR "RL Name Studio C++ is a Windows-only application. Build it on Windows with Visual Studio 2022/2026 and vcpkg.")
@@ -50,6 +50,7 @@ add_executable(RLNameStudio WIN32
   src/proxy_guard.cpp
   src/game_deadzones.cpp
   src/game_library.cpp
+  src/self_update.cpp
   src/game_controllers.cpp
   src/update_checker.cpp
 )

@@ -12,7 +12,8 @@ OpenSSL is statically linked. No separate app files are needed beside the EXE.
 
 The app checks GitHub Releases for a newer version at launch. Use "Check for
 updates" in the footer to check manually. The update banner shows the release
-notes and opens the release page; the app never silently replaces its own EXE.
+notes. "Update now" downloads the new version, checks its SHA-256, replaces the
+EXE and reopens the app. Nothing is installed without pressing that button.
 
 Names and saved configurations are stored in:
   %APPDATA%\RLNameStudioCpp\config.json

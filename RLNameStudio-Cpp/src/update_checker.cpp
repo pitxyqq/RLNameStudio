@@ -253,6 +253,12 @@ ReleaseInfo check_latest(const std::string& current_version) {
                     info.asset_name = name;
                     info.asset_url = url;
                     info.asset_size = asset.value("size", std::uint64_t{0});
+                    info.asset_digest = asset.contains("digest") && asset["digest"].is_string() ? asset["digest"].get<std::string>() : std::string();
+                }
+            }
+            for (const auto& asset : response["assets"]) {
+                if (asset.is_object() && !info.asset_name.empty() && asset.value("name", std::string()) == info.asset_name + ".sha256") {
+                    info.checksum_url = asset.value("browser_download_url", std::string());
                 }
             }
         }

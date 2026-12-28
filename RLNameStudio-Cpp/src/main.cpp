@@ -6,6 +6,7 @@
 #include "proxy_guard.h"
 #include "proxy_server.h"
 #include "resource.h"
+#include "self_update.h"
 #include "store_launcher.h"
 #include "win_proxy_settings.h"
 #include "net_blip.h"
@@ -88,6 +89,8 @@ constexpr UINT kUpdateCheckCompleteMessage = WM_APP + 2;
 constexpr UINT kTrayMessage = WM_APP + 3;
 constexpr UINT kShowWindowMessage = WM_APP + 4; // Posted by a second copy of the app.
 constexpr UINT kControllerActionMessage = WM_APP + 5; // A connect or disconnect has finished.
+constexpr UINT kUpdateProgressMessage = WM_APP + 6;
+constexpr UINT kUpdatePreparedMessage = WM_APP + 7;
 constexpr UINT kTrayIconId = 1;
 constexpr UINT kTrayOpenCommand = 1;
 constexpr UINT kTrayQuitCommand = 2;
@@ -110,6 +113,13 @@ constexpr UINT kGameWatchIntervalMs = 2000;
 constexpr UINT_PTR kControllerListTimer = 7;
 constexpr UINT_PTR kUpdateRetryTimer = 8;
 constexpr UINT kUpdateRetryMs = 30000;
+constexpr UINT_PTR kUpdateCleanUpTimer = 9;
+constexpr UINT kUpdateCleanUpMs = 2000;
+int g_update_clean_ups_left = 5; // The replaced program may need a moment to finish closing.
+bool g_update_installing = false;
+int g_update_percent = 0;
+std::string g_update_install_error;
+std::filesystem::path g_start_after_exit; // Set when an update has replaced this program.
 int g_update_retries_left = 3; // The check at start can fail when the internet connection is not up yet.
 constexpr UINT_PTR kStopAfterNameTimer = 6;
 // The game asks for the name two or three times while it logs in, so wait until that is over.
@@ -436,6 +446,9 @@ void publish_state() {
         {"version", RLNAME_STUDIO_VERSION},
         {"update", {
             {"checking", g_update_check_running.load()},
+            {"installing", g_update_installing},
+            {"percent", g_update_percent},
+            {"installError", g_update_install_error},
             {"available", g_update_info.available},
             {"currentVersion", RLNAME_STUDIO_VERSION},
             {"latestVersion", g_update_info.latest_version},
@@ -734,6 +747,65 @@ void start_update_check(bool announce) {
             g_update_check_running.store(false);
         }
     }).detach();
+}
+
+// An update restarts the app, so it must not cut off a game or leave the Windows proxy borrowed.
+bool update_must_wait() {
+    return (g_proxy && g_proxy->is_running()) || g_restart_in_progress.load() || g_game_start_pending ||
+           g_controller_busy || g_settings.has_recovery_snapshot();
+}
+
+void fail_update(const std::string& error) {
+    g_update_installing = false;
+    g_update_install_error = error;
+    app::log_line("ERROR", "Update not installed: " + error);
+    set_status(L"Update not installed: " + app::utf8_to_wide(error), true);
+}
+
+void start_update_install() {
+    if (g_update_installing || g_update_check_running.load() || !g_update_info.available) return;
+    if (update_must_wait()) {
+        fail_update("Close Rocket League and press Stop first, then try again.");
+        return;
+    }
+    g_update_installing = true;
+    g_update_percent = 0;
+    g_update_install_error.clear();
+    set_status(L"Downloading v" + app::utf8_to_wide(g_update_info.latest_version) + L"…");
+    std::thread([release = g_update_info, window = g_window] {
+        int last = 0;
+        const auto progress = [&](int percent) {
+            if (percent < last + 5 && percent != 100) return;
+            last = percent;
+            PostMessageW(window, kUpdateProgressMessage, static_cast<WPARAM>(percent), 0);
+        };
+        auto error = std::make_unique<std::string>();
+        try {
+            if (!self_update::prepare(release, self_update::this_program(), self_update::https_download, progress, *error) && error->empty()) *error = "Unknown problem.";
+        } catch (const std::exception& exception) {
+            *error = exception.what();
+        }
+        if (PostMessageW(window, kUpdatePreparedMessage, 0, reinterpret_cast<LPARAM>(error.get()))) error.release();
+    }).detach();
+}
+
+// The new program waits next to this one: put it in place, close, and start it (see wWinMain).
+void finish_update(const std::string& download_error) {
+    const auto program = self_update::this_program();
+    std::string error = download_error;
+    if (error.empty() && update_must_wait()) error = "Rocket League or the proxy was started meanwhile. Stop it, then try again.";
+    if (!error.empty() || !self_update::swap_in(program, error)) {
+        self_update::clean_up(program);
+        fail_update(error);
+        return;
+    }
+    app::log_line("INFO", "Update v" + g_update_info.latest_version + " is in place; restarting.");
+    g_start_after_exit = program;
+    g_quit_requested = true;
+    SendMessageW(g_window, WM_CLOSE, 0, 0);
+    if (!g_window || !IsWindow(g_window)) return;
+    g_start_after_exit.clear(); // Closing was refused, so keep running the old version.
+    fail_update(self_update::swap_back(program) ? "The app could not close. Try again." : "The app could not close. The new version starts next time.");
 }
 
 bool update_overlay_hotkey(std::uint32_t virtual_key, std::wstring& error) {
@@ -1519,11 +1591,18 @@ void handle_web_message(ICoreWebView2WebMessageReceivedEventArgs* args) {
             app::log_line("INFO", "Ignored a conflicting UI command while Rocket League restart is in progress.");
             return;
         }
+        if (g_update_installing && (type == "activate" || type == "recover" || type == "restart_game" || type == "launch_game" || type == "play" || type == "check_updates")) {
+            set_status(L"Please wait: the update is being installed.");
+            return;
+        }
         if (type == "ready") {
             publish_state();
+            SetTimer(g_window, kUpdateCleanUpTimer, kUpdateCleanUpMs, nullptr);
             if (!g_update_startup_check_started.exchange(true)) start_update_check(false);
         } else if (type == "check_updates") {
             start_update_check(true);
+        } else if (type == "install_update") {
+            start_update_install();
         } else if (type == "open_update_page") {
             if (g_update_info.release_url.empty()) {
                 set_status(L"No update release page is available. Check for updates first.", true);
@@ -1955,7 +2034,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         if (announce) {
             if (g_update_info.available) {
                 set_status(L"Update available: v" + app::utf8_to_wide(g_update_info.latest_version) +
-                           L". Use the banner to download it.");
+                           L". Press Update now in the banner to install it.");
             } else if (!g_update_info.error.empty()) {
                 set_status(L"Could not check for updates: " + app::utf8_to_wide(g_update_info.error), true);
             } else {
@@ -1965,6 +2044,15 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         } else {
             publish_state();
         }
+        return 0;
+    }
+    case kUpdateProgressMessage:
+        g_update_percent = static_cast<int>(wparam);
+        publish_state();
+        return 0;
+    case kUpdatePreparedMessage: {
+        const std::unique_ptr<std::string> error(reinterpret_cast<std::string*>(lparam));
+        finish_update(*error);
         return 0;
     }
     case WM_INPUT:
@@ -2005,6 +2093,10 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     case WM_TIMER:
         if (wparam == kGameWatchTimer) {
             watch_for_game_exit();
+            return 0;
+        }
+        if (wparam == kUpdateCleanUpTimer) {
+            if (g_update_installing || self_update::clean_up(self_update::this_program()) || --g_update_clean_ups_left <= 0) KillTimer(window, kUpdateCleanUpTimer);
             return 0;
         }
         if (wparam == kUpdateRetryTimer) {
@@ -2250,5 +2342,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     }
     if (g_proxy && g_proxy->is_running()) g_proxy->stop();
     if (g_single_instance) { ReleaseMutex(g_single_instance); CloseHandle(g_single_instance); }
+    if (!g_start_after_exit.empty()) {
+        std::string error;
+        if (!self_update::start(g_start_after_exit, error)) {
+            app::log_line("ERROR", "The update was undone: " + error);
+            const bool restored = self_update::swap_back(g_start_after_exit);
+            MessageBoxW(nullptr, ((restored ? L"The update did not work, so the old version was put back. " : L"The update did not work. Download the app again from GitHub. ") + app::utf8_to_wide(error)).c_str(),
+                        L"RL Name Spoofer", MB_OK | MB_ICONERROR);
+            if (restored) self_update::start(g_start_after_exit, error);
+        }
+    }
     return (int)message.wParam;
 }

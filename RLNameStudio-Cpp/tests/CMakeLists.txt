@@ -9,6 +9,7 @@ add_executable(rlns_tests
   ../src/proxy_guard.cpp
   ../src/game_deadzones.cpp
   ../src/game_library.cpp
+  ../src/self_update.cpp
   ../src/game_controllers.cpp
 )
 target_include_directories(rlns_tests PRIVATE ../src)
@@ -33,7 +34,7 @@ add_custom_command(TARGET rlns_tests POST_BUILD
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:rlns_tests>" "$<TARGET_FILE_DIR:rlns_tests>/as-game/RLNSTestLauncher.exe"
   VERBATIM
 )
-foreach(group certificates key-storage settings routing privacy launcher names guard deadzones controllers library)
+foreach(group certificates key-storage settings routing privacy launcher names guard deadzones controllers library update)
   add_test(NAME ${group} COMMAND rlns_tests ${group})
   set_tests_properties(${group} PROPERTIES TIMEOUT 60)
 endforeach()
