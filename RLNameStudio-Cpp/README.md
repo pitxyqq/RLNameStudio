@@ -1,4 +1,4 @@
-# RL Name Studio — Native C++ Edition (v2.7.0)
+# RL Name Studio — Native C++ Edition (v2.7.1)
 
 This is a Windows-native C++/Win32 rewrite of the RL Name Studio custom source project. It builds a GUI executable named `RLNameStudio.exe`; it does not need Python at runtime. Its embedded HTML/CSS interface is hosted by Microsoft Edge WebView2. OpenSSL and nlohmann/json support TLS and JSON response parsing.
 
@@ -111,7 +111,7 @@ They cover the certificate limits, key encryption, saving and restoring the Wind
 The update checker reads GitHub's **latest release**, not the latest commit. Pushing source changes alone does not create an update prompt.
 
 1. Bump the version in `CMakeLists.txt` and `vcpkg.json`, and merge the change into `main`.
-2. Push a matching tag, for example `git tag v2.7.0` and `git push origin v2.7.0`.
+2. Push a matching tag, for example `git tag v2.7.1` and `git push origin v2.7.1`.
 3. GitHub Actions builds the app, runs the tests and prepares a **draft** release with the portable ZIP and its SHA-256 file. It stops if the tag and the version differ.
 4. Try the ZIP from the draft, edit the notes, then publish it. Nobody sees the update until then.
 

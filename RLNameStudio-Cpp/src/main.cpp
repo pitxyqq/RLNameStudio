@@ -119,6 +119,8 @@ int g_update_clean_ups_left = 5; // The replaced program may need a moment to fi
 bool g_update_installing = false;
 int g_update_percent = 0;
 std::string g_update_install_error;
+bool g_update_was_waiting = false; // The error only asks to stop the game or proxy first.
+bool update_must_wait();
 std::filesystem::path g_start_after_exit; // Set when an update has replaced this program.
 int g_update_retries_left = 3; // The check at start can fail when the internet connection is not up yet.
 constexpr UINT_PTR kStopAfterNameTimer = 6;
@@ -448,7 +450,7 @@ void publish_state() {
             {"checking", g_update_check_running.load()},
             {"installing", g_update_installing},
             {"percent", g_update_percent},
-            {"installError", g_update_install_error},
+            {"installError", g_update_was_waiting && !update_must_wait() ? std::string() : g_update_install_error},
             {"available", g_update_info.available},
             {"currentVersion", RLNAME_STUDIO_VERSION},
             {"latestVersion", g_update_info.latest_version},
@@ -755,8 +757,9 @@ bool update_must_wait() {
            g_controller_busy || g_settings.has_recovery_snapshot();
 }
 
-void fail_update(const std::string& error) {
+void fail_update(const std::string& error, bool waiting = false) {
     g_update_installing = false;
+    g_update_was_waiting = waiting;
     g_update_install_error = error;
     app::log_line("ERROR", "Update not installed: " + error);
     set_status(L"Update not installed: " + app::utf8_to_wide(error), true);
@@ -765,7 +768,7 @@ void fail_update(const std::string& error) {
 void start_update_install() {
     if (g_update_installing || g_update_check_running.load() || !g_update_info.available) return;
     if (update_must_wait()) {
-        fail_update("Close Rocket League and press Stop first, then try again.");
+        fail_update("Close Rocket League and press Stop first, then try again.", true);
         return;
     }
     g_update_installing = true;
@@ -793,10 +796,11 @@ void start_update_install() {
 void finish_update(const std::string& download_error) {
     const auto program = self_update::this_program();
     std::string error = download_error;
-    if (error.empty() && update_must_wait()) error = "Rocket League or the proxy was started meanwhile. Stop it, then try again.";
+    const bool waiting = error.empty() && update_must_wait();
+    if (waiting) error = "Rocket League or the proxy was started meanwhile. Stop it, then try again.";
     if (!error.empty() || !self_update::swap_in(program, error)) {
         self_update::clean_up(program);
-        fail_update(error);
+        fail_update(error, waiting);
         return;
     }
     app::log_line("INFO", "Update v" + g_update_info.latest_version + " is in place; restarting.");
